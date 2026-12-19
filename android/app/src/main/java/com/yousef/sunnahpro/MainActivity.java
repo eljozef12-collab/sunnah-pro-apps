@@ -5,6 +5,8 @@ import android.app.AlarmManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -156,7 +158,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(myWebView);
 
         // 🚀 نظام التنظيف الذكي (Self-Cleaning Mechanism)
-        SharedPreferences prefs = getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
+        prefs = getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
         int downloadedWebVersion = prefs.getInt("DOWNLOADED_WEB_VERSION", 0);
         int bundledWebVersion = BuildConfig.BUNDLED_WEB_VERSION;
 

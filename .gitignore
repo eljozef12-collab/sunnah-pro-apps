@@ -1,5 +1,7 @@
 .gradle/
-**/build/
+android/build/
+android/app/build/
+windows/build/bin/
 local.properties
 *.jks
 *.keystore
