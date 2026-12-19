@@ -1,0 +1,29 @@
+# Gradle / Android build caches
+.gradle/
+build/
+app/build/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Local SDK config (machine-specific)
+local.properties
+
+# Signing & secrets
+*.jks
+*.keystore
+*.pem
+key.properties
+
+# Build outputs
+*.apk
+*.aab
+app/release/
+
+# OS
+.DS_Store
+Thumbs.db
+.qoder/

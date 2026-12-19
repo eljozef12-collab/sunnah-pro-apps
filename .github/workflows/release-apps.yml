@@ -1,0 +1,409 @@
+name: Release Native Apps (Android APK & Windows EXE)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version (e.g. 2.0.0)'
+        required: true
+        default: '2.0.0'
+      build_number:
+        description: 'Integer Android versionCode / build number (e.g. 10)'
+        required: true
+        default: '10'
+      release_notes:
+        description: 'Arabic/English release notes shown on /download & UpdateDialog'
+        required: false
+        default: 'تحسينات في الأداء والاستقرار وإضافة التحديثات التلقائية.'
+      is_mandatory:
+        description: 'Force update dialog (cannot dismiss)'
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      release_notes: ${{ steps.meta.outputs.release_notes }}
+      is_mandatory: ${{ steps.meta.outputs.is_mandatory }}
+    steps:
+      - id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            BUILD="${{ github.run_number }}"
+            NOTES="إصدار جديد v${VER}"
+            MANDATORY="false"
+          else
+            VER="${{ github.event.inputs.version }}"
+            VER="${VER#v}"
+            BUILD="${{ github.event.inputs.build_number }}"
+            NOTES="${{ github.event.inputs.release_notes }}"
+            MANDATORY="${{ github.event.inputs.is_mandatory }}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD}" >> "$GITHUB_OUTPUT"
+          {
+            echo "release_notes<<EOF"
+            echo "${NOTES}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "is_mandatory=${MANDATORY}" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    outputs:
+      download_url: ${{ steps.dropbox.outputs.download_url }}
+      file_size_bytes: ${{ steps.meta.outputs.file_size_bytes }}
+      sha256: ${{ steps.meta.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: apps
+
+      - uses: actions/checkout@v4
+        with:
+          repository: eljozef12-collab/sunnah-pro-web
+          ref: main
+          token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
+          path: web
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Build react-web (native target)
+        working-directory: web
+        env:
+          VITE_BUILD_TARGET: native
+          VITE_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          VITE_DATA_BASE_URL: https://sunnah-pro-data.pages.dev
+        run: |
+          npm ci
+          npm run build
+
+      - name: Sync web bundle & stamp Android version
+        run: |
+          rm -rf apps/android/app/src/main/assets/*
+          cp -r web/dist/* apps/android/app/src/main/assets/
+          sed -i 's/versionCode [0-9]\+/versionCode ${{ needs.prepare.outputs.build_number }}/' apps/android/app/build.gradle
+          sed -i 's/versionName "[^"]*"/versionName "${{ needs.prepare.outputs.version }}"/' apps/android/app/build.gradle
+
+      - name: Decode release keystore (if configured)
+        id: keystore
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Android APK
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Package APK & compute checksums
+        id: meta
+        run: |
+          APK_SRC=$(find apps/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ]; then echo "No APK produced" && exit 1; fi
+          APK_OUT="$RUNNER_TEMP/SunnahPro-v${{ needs.prepare.outputs.version }}-Android.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          SIZE=$(stat -c%s "$APK_OUT")
+          SHA=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          echo "apk_path=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "file_size_bytes=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK to Dropbox (/SunnahPro-Releases)
+        id: dropbox
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+          DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+          FILE_PATH: ${{ steps.meta.outputs.apk_path }}
+          DROPBOX_DEST: /SunnahPro-Releases/SunnahPro-v${{ needs.prepare.outputs.version }}-Android.apk
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          (async () => {
+            const tokRes = await fetch("https://api.dropboxapi.com/oauth2/token", {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: new URLSearchParams({
+                grant_type: "refresh_token",
+                refresh_token: process.env.DROPBOX_REFRESH_TOKEN,
+                client_id: process.env.DROPBOX_APP_KEY,
+                client_secret: process.env.DROPBOX_APP_SECRET,
+              }),
+            });
+            const tok = await tokRes.json();
+            if (!tok.access_token) throw new Error("Dropbox token error: " + JSON.stringify(tok));
+
+            const fileBuf = fs.readFileSync(process.env.FILE_PATH);
+            const upRes = await fetch("https://content.dropboxapi.com/2/files/upload", {
+              method: "POST",
+              headers: {
+                Authorization: "Bearer " + tok.access_token,
+                "Dropbox-API-Arg": JSON.stringify({ path: process.env.DROPBOX_DEST, mode: "overwrite", autorename: false, mute: true }),
+                "Content-Type": "application/octet-stream",
+              },
+              body: fileBuf,
+            });
+            const upJson = await upRes.json();
+            if (!upRes.ok) throw new Error("Dropbox upload error: " + JSON.stringify(upJson));
+
+            let url = "";
+            const linkRes = await fetch("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings", {
+              method: "POST",
+              headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+              body: JSON.stringify({ path: process.env.DROPBOX_DEST, settings: { requested_visibility: "public" } }),
+            });
+            const linkJson = await linkRes.json();
+            if (linkRes.ok && linkJson.url) {
+              url = linkJson.url;
+            } else {
+              const listRes = await fetch("https://api.dropboxapi.com/2/sharing/list_shared_links", {
+                method: "POST",
+                headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+                body: JSON.stringify({ path: process.env.DROPBOX_DEST, direct_only: true }),
+              });
+              const listJson = await listRes.json();
+              url = listJson.links?.[0]?.url || "";
+            }
+            if (!url) throw new Error("Could not resolve Dropbox shared URL");
+            const directUrl = url.replace(/([?&])dl=0/, "$1dl=1") + (url.includes("dl=") ? "" : (url.includes("?") ? "&dl=1" : "?dl=1"));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "download_url=" + directUrl + "\n");
+          })();
+          '
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    outputs:
+      download_url: ${{ steps.dropbox.outputs.download_url }}
+      file_size_bytes: ${{ steps.meta.outputs.file_size_bytes }}
+      sha256: ${{ steps.meta.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: apps
+
+      - uses: actions/checkout@v4
+        with:
+          repository: eljozef12-collab/sunnah-pro-web
+          ref: main
+          token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
+          path: web
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Install Wails v2 CLI & NSIS
+        shell: powershell
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+          echo "$env:USERPROFILE\go\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          choco install nsis -y --no-progress
+
+      - name: Build react-web (native target)
+        working-directory: web
+        env:
+          VITE_BUILD_TARGET: native
+          VITE_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          VITE_DATA_BASE_URL: https://sunnah-pro-data.pages.dev
+        run: |
+          npm ci
+          npm run build
+
+      - name: Sync frontend & stamp Windows version
+        shell: powershell
+        run: |
+          if (Test-Path 'apps\windows\frontend') { Remove-Item -LiteralPath 'apps\windows\frontend' -Recurse -Force }
+          New-Item -ItemType Directory -Path 'apps\windows\frontend' -Force | Out-Null
+          Copy-Item -Path 'web\dist\*' -Destination 'apps\windows\frontend\' -Recurse -Force
+          $appGo = Get-Content -LiteralPath 'apps\windows\app.go' -Raw
+          $appGo = $appGo -replace 'return "1\.0\.0"', 'return "${{ needs.prepare.outputs.version }}"'
+          Set-Content -LiteralPath 'apps\windows\app.go' -Value $appGo -Encoding utf8
+
+      - name: Build Windows Installer (Wails v2 + NSIS)
+        working-directory: apps/windows
+        shell: powershell
+        run: |
+          wails build -nsis -clean
+          if ($LASTEXITCODE -ne 0) { wails build -clean }
+
+      - name: Package EXE & compute checksums
+        id: meta
+        shell: powershell
+        run: |
+          $exe = Get-ChildItem -Path 'apps\windows\build\bin' -Filter '*installer*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { $exe = Get-ChildItem -Path 'apps\windows\build\bin' -Filter '*.exe' -File | Select-Object -First 1 }
+          if (-not $exe) { throw 'No Windows EXE built' }
+          $outPath = Join-Path $env:RUNNER_TEMP "SunnahPro-v${{ needs.prepare.outputs.version }}-Windows-Setup.exe"
+          Copy-Item -LiteralPath $exe.FullName -Destination $outPath -Force
+          $size = (Get-Item -LiteralPath $outPath).Length
+          $sha = (Get-FileHash -LiteralPath $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "exe_path=$outPath"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "file_size_bytes=$size"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha256=$sha"
+
+      - name: Upload EXE to Dropbox (/SunnahPro-Releases)
+        id: dropbox
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+          DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+          FILE_PATH: ${{ steps.meta.outputs.exe_path }}
+          DROPBOX_DEST: /SunnahPro-Releases/SunnahPro-v${{ needs.prepare.outputs.version }}-Windows-Setup.exe
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          (async () => {
+            const tokRes = await fetch("https://api.dropboxapi.com/oauth2/token", {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: new URLSearchParams({
+                grant_type: "refresh_token",
+                refresh_token: process.env.DROPBOX_REFRESH_TOKEN,
+                client_id: process.env.DROPBOX_APP_KEY,
+                client_secret: process.env.DROPBOX_APP_SECRET,
+              }),
+            });
+            const tok = await tokRes.json();
+            if (!tok.access_token) throw new Error("Dropbox token error: " + JSON.stringify(tok));
+
+            const fileBuf = fs.readFileSync(process.env.FILE_PATH);
+            const upRes = await fetch("https://content.dropboxapi.com/2/files/upload", {
+              method: "POST",
+              headers: {
+                Authorization: "Bearer " + tok.access_token,
+                "Dropbox-API-Arg": JSON.stringify({ path: process.env.DROPBOX_DEST, mode: "overwrite", autorename: false, mute: true }),
+                "Content-Type": "application/octet-stream",
+              },
+              body: fileBuf,
+            });
+            const upJson = await upRes.json();
+            if (!upRes.ok) throw new Error("Dropbox upload error: " + JSON.stringify(upJson));
+
+            let url = "";
+            const linkRes = await fetch("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings", {
+              method: "POST",
+              headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+              body: JSON.stringify({ path: process.env.DROPBOX_DEST, settings: { requested_visibility: "public" } }),
+            });
+            const linkJson = await linkRes.json();
+            if (linkRes.ok && linkJson.url) {
+              url = linkJson.url;
+            } else {
+              const listRes = await fetch("https://api.dropboxapi.com/2/sharing/list_shared_links", {
+                method: "POST",
+                headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+                body: JSON.stringify({ path: process.env.DROPBOX_DEST, direct_only: true }),
+              });
+              const listJson = await listRes.json();
+              url = listJson.links?.[0]?.url || "";
+            }
+            if (!url) throw new Error("Could not resolve Dropbox shared URL");
+            const directUrl = url.replace(/([?&])dl=0/, "$1dl=1") + (url.includes("dl=") ? "" : (url.includes("?") ? "&dl=1" : "?dl=1"));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "download_url=" + directUrl + "\n");
+          })();
+          '
+
+  register-release:
+    needs: [prepare, build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Register Android & Windows releases in Islamic Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          RELEASE_NOTES: ${{ needs.prepare.outputs.release_notes }}
+          IS_MANDATORY: ${{ needs.prepare.outputs.is_mandatory }}
+          ANDROID_URL: ${{ needs.build-android.outputs.download_url }}
+          ANDROID_SIZE: ${{ needs.build-android.outputs.file_size_bytes }}
+          ANDROID_SHA: ${{ needs.build-android.outputs.sha256 }}
+          WINDOWS_URL: ${{ needs.build-windows.outputs.download_url }}
+          WINDOWS_SIZE: ${{ needs.build-windows.outputs.file_size_bytes }}
+          WINDOWS_SHA: ${{ needs.build-windows.outputs.sha256 }}
+        run: |
+          node -e '
+          (async () => {
+            const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+            const headers = {
+              apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: "Bearer " + process.env.SUPABASE_SERVICE_ROLE_KEY,
+              "Content-Type": "application/json",
+              Prefer: "resolution=merge-duplicates,return=representation",
+            };
+
+            // Flip previous is_latest rows to false
+            const patchRes = await fetch(`${base}/rest/v1/app_versions?is_latest=eq.true`, {
+              method: "PATCH",
+              headers,
+              body: JSON.stringify({ is_latest: false }),
+            });
+            if (!patchRes.ok) throw new Error("Failed flipping previous is_latest: " + await patchRes.text());
+
+            const rows = [
+              {
+                platform: "android",
+                version: process.env.VERSION,
+                build_number: Number(process.env.BUILD_NUMBER),
+                download_url: process.env.ANDROID_URL,
+                file_size_bytes: Number(process.env.ANDROID_SIZE),
+                sha256: process.env.ANDROID_SHA,
+                release_notes: process.env.RELEASE_NOTES,
+                is_mandatory: process.env.IS_MANDATORY === "true",
+                is_latest: true,
+              },
+              {
+                platform: "windows",
+                version: process.env.VERSION,
+                build_number: Number(process.env.BUILD_NUMBER),
+                download_url: process.env.WINDOWS_URL,
+                file_size_bytes: Number(process.env.WINDOWS_SIZE),
+                sha256: process.env.WINDOWS_SHA,
+                release_notes: process.env.RELEASE_NOTES,
+                is_mandatory: process.env.IS_MANDATORY === "true",
+                is_latest: true,
+              },
+            ];
+
+            const upRes = await fetch(`${base}/rest/v1/app_versions?on_conflict=platform,version`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(rows),
+            });
+            if (!upRes.ok) throw new Error("Upsert app_versions failed: " + await upRes.text());
+            console.log("Registered releases:", await upRes.text());
+          })();
+          '

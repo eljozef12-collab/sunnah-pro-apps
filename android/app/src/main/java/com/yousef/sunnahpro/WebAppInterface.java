@@ -1,0 +1,664 @@
+package com.yousef.sunnahpro;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public class WebAppInterface {
+    Context mContext;
+    WebView mWebView;
+    CompassHelper compassHelper;
+
+    WebAppInterface(Context c, WebView w) {
+        mContext = c;
+        mWebView = w;
+    }
+
+    // ============================================================
+    // 🧭 Compass — حساس البوصلة الأصلي
+    // ============================================================
+
+    @JavascriptInterface
+    public void triggerGoogleSignIn() {
+        if (mContext instanceof MainActivity) {
+            ((MainActivity) mContext).runOnUiThread(() -> {
+                ((MainActivity) mContext).startNativeGoogleSignIn();
+            });
+        }
+    }
+
+    @JavascriptInterface
+    public void startCompass() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (compassHelper == null) {
+                compassHelper = new CompassHelper(mContext, mWebView);
+            }
+            boolean started = compassHelper.start();
+            Log.d("WebAppInterface", "🧭 Compass start: " + started);
+        });
+    }
+
+    @JavascriptInterface
+    public void stopCompass() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (compassHelper != null) {
+                compassHelper.stop();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void calibrateCompass() {
+        // Android doesn't have a programmatic calibration API
+        // We just notify the user to do the figure-8 motion
+        Log.d("WebAppInterface", "🧭 Calibrate compass requested");
+    }
+
+    @JavascriptInterface
+    public void vibrate(int duration) {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) mContext.getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    v.vibrate(android.os.VibrationEffect.createOneShot(duration,
+                            android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                } else {
+                    v.vibrate(duration);
+                }
+            }
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Vibrate error: " + e.getMessage());
+        }
+    }
+
+    /**
+     * إيقاف البوصلة — يُستدعى من onPause في MainActivity
+     */
+    public void stopCompassSensor() {
+        if (compassHelper != null) {
+            compassHelper.stop();
+        }
+    }
+
+    // 1. قراءة إصدار الـ APK (الخزنة الكبيرة) - بيجيبها من build.gradle
+    @JavascriptInterface
+    public String getAppVersionName() {
+        try {
+            PackageInfo pInfo = mContext.getPackageManager().getPackageInfo(mContext.getPackageName(), 0);
+            return pInfo.versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "1.0.0";
+        }
+    }
+
+    // 2. قراءة إصدار الويب السريع (الدرج الصغير) - بيجيبها من الذاكرة
+    @JavascriptInterface
+    public String getWebVersionName() {
+        SharedPreferences prefs = mContext.getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
+        String savedWebName = prefs.getString("web_version", "0.0.0");
+        String appName = getAppVersionName();
+        
+        // لو الـ APK أحدث، نرجع إصدار الـ APK
+        if (getAppVersionCode() > prefs.getInt("web_version_code", 0)) {
+            return appName;
+        }
+        return savedWebName;
+    }
+
+    // 🌟 جديد: قراءة رقم الإصدار الحقيقي للـ APK كـ Integer
+    @JavascriptInterface
+    public int getAppVersionCode() {
+        try {
+            PackageInfo pInfo = mContext.getPackageManager().getPackageInfo(mContext.getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return (int) pInfo.getLongVersionCode();
+            } else {
+                return pInfo.versionCode;
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            return 1;
+        }
+    }
+
+    // 🌟 قراءة رقم الإصدار الفعلي للويب (The Effective Web Version)
+    @JavascriptInterface
+    public int getWebVersionCode() {
+        SharedPreferences prefs = mContext.getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
+        int downloadedWebVersion = prefs.getInt("DOWNLOADED_WEB_VERSION", 0);
+        int bundledWebVersion = BuildConfig.BUNDLED_WEB_VERSION;
+        
+        // نرجع الرقم الأكبر (البقاء للأحدث)
+        return Math.max(downloadedWebVersion, bundledWebVersion);
+    }
+
+    // 3. تحميل الـ Zip الصغير وفكه (واستبدال الملفات القديمة فوراً)
+    @JavascriptInterface
+    public void updateWebFiles(final String zipUrl, final int newVersionCode) {
+        // بنشغل التحميل في الخلفية عشان منجمدش الشاشة
+        new Thread(() -> {
+            boolean success = downloadAndExtractZip(zipUrl);
+
+            // نرجع نكلم الواجهة الأمامية عشان ندي للمستخدم النتيجة
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (success) {
+                    // تسجيل الإصدار الجديد في الذاكرة كرقم صحيح كود
+                    mContext.getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE)
+                            .edit().putInt("DOWNLOADED_WEB_VERSION", newVersionCode).apply();
+
+                    // عمل ريفريش للصفحة عشان عسكري المرور يشوف الملفات الجديدة
+                    mWebView.evaluateJavascript(
+                            "alert('تم تحديث المحتوى بنجاح! سيتم الآن إعادة تشغيل الواجهة.'); location.reload();",
+                            null);
+                } else {
+                    mWebView.evaluateJavascript("alert('حدث خطأ أثناء تحميل التحديث، يرجى المحاولة لاحقاً.');", null);
+                }
+            });
+        }).start();
+    }
+
+    private void deleteRecursive(File fileOrDirectory) {
+        if (fileOrDirectory != null && fileOrDirectory.exists()) {
+            if (fileOrDirectory.isDirectory()) {
+                File[] children = fileOrDirectory.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        deleteRecursive(child);
+                    }
+                }
+            }
+            fileOrDirectory.delete();
+        }
+    }
+
+    // دالة فك الضغط الذكية (تمت ترقيتها لتمسح القديم بالكامل لضمان تحديث نظيف)
+    private boolean downloadAndExtractZip(String zipUrl) {
+        try {
+            File outputDir = new File(mContext.getFilesDir(), "www_updates");
+            if (outputDir.exists()) {
+                // مسح المجلد بالكامل علشان لو هيكل الملفات اتغير ميحصلش تداخل
+                deleteRecursive(outputDir);
+            }
+            outputDir.mkdirs();
+
+            URL url = new URL(zipUrl);
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.connect();
+
+            InputStream is = new BufferedInputStream(connection.getInputStream());
+            ZipInputStream zis = new ZipInputStream(is);
+            ZipEntry ze;
+
+            while ((ze = zis.getNextEntry()) != null) {
+                File file = new File(outputDir, ze.getName());
+
+                if (ze.isDirectory()) {
+                    file.mkdirs();
+                } else {
+                    File parent = file.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        parent.mkdirs();
+                    }
+
+                    // السطر ده هو قلب "الاستبدال": FileOutputStream بيمسح أي ملف قديم بنفس الاسم
+                    // وبيكتب الجديد فوقه فوراً
+                    FileOutputStream fos = new FileOutputStream(file);
+                    byte[] buffer = new byte[4096];
+                    int count;
+                    while ((count = zis.read(buffer)) != -1) {
+                        fos.write(buffer, 0, count);
+                    }
+                    fos.close();
+                }
+                zis.closeEntry();
+            }
+            zis.close();
+            return true;
+        } catch (Exception e) {
+            Log.e("SunnahUpdate", "Error extracting zip: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // 4. دالة تحميل الـ APK الكامل لو كان التحديث جذري
+    @JavascriptInterface
+    public void downloadNewApk(String url) {
+        if (mContext instanceof MainActivity) {
+            ((MainActivity) mContext).runOnUiThread(() -> {
+                ((MainActivity) mContext).openUpdateLink(url);
+            });
+        }
+    }
+
+    // ============================================================
+    // 5. فحص وجود ملف محلي (الأهم عشان الجافاسكريبت يعرف الكتاب متحمل ولا لأ)
+    // ============================================================
+    @JavascriptInterface
+    public boolean isFileExists(String folder, String fileName) {
+        File localDir = new File(mContext.getFilesDir(), "local_files/" + folder);
+        File file = new File(localDir, fileName);
+        boolean exists = file.exists() && file.length() > 0;
+        Log.d("WebAppInterface", "isFileExists: " + folder + "/" + fileName + " = " + exists);
+        return exists;
+    }
+
+    // ============================================================
+    // 6. فتح رابط خارجي في متصفح الموبايل (عشان نتفادى مشاكل target="_blank")
+    // ============================================================
+    @JavascriptInterface
+    public void openExternalLink(String url) {
+        try {
+            android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(url));
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            mContext.startActivity(intent);
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Cannot open external link: " + e.getMessage());
+        }
+    }
+
+    // ============================================================
+    // 6. تحميل ملف واحد من الإنترنت وحفظه محلياً
+    // ============================================================
+    @JavascriptInterface
+    public void downloadFile(final String fileUrl, final String folder, final String fileName) {
+        new Thread(() -> {
+            try {
+                File localDir = new File(mContext.getFilesDir(), "local_files/" + folder);
+                if (!localDir.exists()) {
+                    localDir.mkdirs();
+                }
+
+                File outputFile = new File(localDir, fileName);
+
+                URL url = new URL(fileUrl);
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(30000);
+                connection.connect();
+
+                if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    Log.e("WebAppInterface",
+                            "Download failed: HTTP " + connection.getResponseCode() + " for " + fileUrl);
+                    return;
+                }
+
+                InputStream is = new BufferedInputStream(connection.getInputStream());
+                FileOutputStream fos = new FileOutputStream(outputFile);
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = is.read(buffer)) != -1) {
+                    fos.write(buffer, 0, count);
+                }
+                fos.flush();
+                fos.close();
+                is.close();
+                connection.disconnect();
+
+                Log.d("WebAppInterface",
+                        "Download complete: " + folder + "/" + fileName + " (" + outputFile.length() + " bytes)");
+
+            } catch (Exception e) {
+                Log.e("WebAppInterface", "Download error for " + fileUrl + ": " + e.getMessage());
+            }
+        }).start();
+    }
+
+    // ============================================================
+    // 7. تحميل ملف مع إرسال التقدم والإكمال للجافاسكريبت (Callback)
+    // ============================================================
+    @JavascriptInterface
+    public void downloadFileWithCallback(final String fileUrl, final String folder, final String fileName,
+            final String onCompleteJS, final String onProgressJS) {
+        new Thread(() -> {
+            try {
+                File localDir = new File(mContext.getFilesDir(), "local_files/" + folder);
+                if (!localDir.exists()) {
+                    localDir.mkdirs();
+                }
+
+                File outputFile = new File(localDir, fileName);
+
+                URL url = new URL(fileUrl);
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(30000);
+                connection.connect();
+
+                if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    Log.e("WebAppInterface", "Download failed: HTTP " + connection.getResponseCode());
+                    return;
+                }
+
+                int totalSize = connection.getContentLength();
+                InputStream is = new BufferedInputStream(connection.getInputStream());
+                FileOutputStream fos = new FileOutputStream(outputFile);
+                byte[] buffer = new byte[8192];
+                int count;
+                long downloaded = 0;
+                int lastProgress = 0;
+
+                while ((count = is.read(buffer)) != -1) {
+                    fos.write(buffer, 0, count);
+                    downloaded += count;
+
+                    if (totalSize > 0) {
+                        int progress = (int) ((downloaded * 100) / totalSize);
+                        // كل 5% نبعت تحديث عشان منثقلش على الـ UI
+                        if (progress > lastProgress + 4) {
+                            lastProgress = progress;
+                            final int p = progress;
+                            new Handler(Looper.getMainLooper())
+                                    .post(() -> mWebView.evaluateJavascript(onProgressJS + "(" + p + ");", null));
+                        }
+                    }
+                }
+                fos.flush();
+                fos.close();
+                is.close();
+                connection.disconnect();
+
+                Log.d("WebAppInterface", "Download with callback complete: " + folder + "/" + fileName);
+
+                // إرسال 100% ثم الإكمال
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    mWebView.evaluateJavascript(onProgressJS + "(100);", null);
+                    mWebView.evaluateJavascript(onCompleteJS + ";", null);
+                });
+
+            } catch (Exception e) {
+                Log.e("WebAppInterface", "Download error: " + e.getMessage());
+                new Handler(Looper.getMainLooper()).post(() -> mWebView
+                        .evaluateJavascript("if(window.onDownloadError) window.onDownloadError('interrupted');", null));
+            }
+        }).start();
+    }
+
+    // ============================================================
+    // 8. تحميل مجموعة ملفات (Batch Download) مع تتبع التقدم
+    // ============================================================
+    @JavascriptInterface
+    public void downloadBatch(final String jsonQueue, final String surahName, final String reciterName) {
+        new Thread(() -> {
+            try {
+                org.json.JSONArray queue = new org.json.JSONArray(jsonQueue);
+                int total = queue.length();
+                int completed = 0;
+
+                Log.d("WebAppInterface",
+                        "Starting batch download: " + total + " files for " + surahName + " - " + reciterName);
+
+                for (int i = 0; i < total; i++) {
+                    org.json.JSONObject item = queue.getJSONObject(i);
+                    String fileUrl = item.getString("url");
+                    String folder = item.getString("folder");
+                    String fileName = item.getString("file");
+
+                    File localDir = new File(mContext.getFilesDir(), "local_files/" + folder);
+                    if (!localDir.exists()) {
+                        localDir.mkdirs();
+                    }
+
+                    File outputFile = new File(localDir, fileName);
+
+                    // لو الملف موجود قبل كده، خطيه
+                    if (outputFile.exists() && outputFile.length() > 0) {
+                        completed++;
+                        continue;
+                    }
+
+                    try {
+                        URL url = new URL(fileUrl);
+                        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                        connection.setConnectTimeout(10000);
+                        connection.setReadTimeout(20000);
+                        connection.connect();
+
+                        if (connection.getResponseCode() == HttpURLConnection.HTTP_OK) {
+                            InputStream is = new BufferedInputStream(connection.getInputStream());
+                            FileOutputStream fos = new FileOutputStream(outputFile);
+                            byte[] buffer = new byte[8192];
+                            int count;
+                            while ((count = is.read(buffer)) != -1) {
+                                fos.write(buffer, 0, count);
+                            }
+                            fos.flush();
+                            fos.close();
+                            is.close();
+                        }
+                        connection.disconnect();
+                    } catch (Exception fileError) {
+                        Log.e("WebAppInterface", "Batch item error: " + fileName + " - " + fileError.getMessage());
+                    }
+
+                    completed++;
+                    final int progress = (int) ((completed * 100.0) / total);
+                    new Handler(Looper.getMainLooper()).post(() -> mWebView.evaluateJavascript(
+                            "if(window.updateDownloadProgress) window.updateDownloadProgress(" + progress + ");",
+                            null));
+                }
+
+                // إرسال إشارة الانتهاء
+                new Handler(Looper.getMainLooper()).post(() -> mWebView
+                        .evaluateJavascript("if(window.onBatchComplete) window.onBatchComplete();", null));
+
+                Log.d("WebAppInterface", "Batch download complete: " + total + " files");
+
+            } catch (Exception e) {
+                Log.e("WebAppInterface", "Batch download error: " + e.getMessage());
+                new Handler(Looper.getMainLooper()).post(() -> mWebView
+                        .evaluateJavascript("if(window.onDownloadError) window.onDownloadError('interrupted');", null));
+            }
+        }).start();
+    }
+
+    // ============================================================
+    // 9. نظام الأذان — Bridge Functions
+    // ============================================================
+
+    /**
+     * حفظ إعدادات الأذان وجدولة المنبهات
+     * الفرونت بيبعت JSON فيه كل الإعدادات
+     */
+    @JavascriptInterface
+    public void scheduleAdhan(final String configJson) {
+        try {
+            // حفظ الإعدادات
+            com.yousef.sunnahpro.adhan.AdhanPreferences prefs = new com.yousef.sunnahpro.adhan.AdhanPreferences(
+                    mContext);
+            prefs.saveFromJson(configJson);
+
+            // جدولة المنبهات
+            com.yousef.sunnahpro.adhan.AdhanScheduler.rescheduleAll(mContext);
+
+            Log.d("WebAppInterface", "✅ Adhan scheduled successfully");
+
+            // إرسال تأكيد للفرونت
+            new Handler(Looper.getMainLooper()).post(() -> mWebView.evaluateJavascript(
+                    "if(window.onAdhanScheduled) window.onAdhanScheduled(true);", null));
+
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "❌ Failed to schedule adhan: " + e.getMessage());
+            new Handler(Looper.getMainLooper()).post(() -> mWebView.evaluateJavascript(
+                    "if(window.onAdhanScheduled) window.onAdhanScheduled(false);", null));
+        }
+    }
+
+    /**
+     * إرجاع إعدادات الأذان المحفوظة (للفرونت)
+     */
+    @JavascriptInterface
+    public String getAdhanSettings() {
+        try {
+            com.yousef.sunnahpro.adhan.AdhanPreferences prefs = new com.yousef.sunnahpro.adhan.AdhanPreferences(
+                    mContext);
+            return prefs.toJson();
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error reading adhan settings: " + e.getMessage());
+            return "{}";
+        }
+    }
+
+    /**
+     * تجربة أذان صلاة معينة
+     */
+    @JavascriptInterface
+    public void testAdhan(String prayer) {
+        try {
+            android.content.Intent intent = new android.content.Intent(mContext,
+                    com.yousef.sunnahpro.adhan.AdhanService.class);
+            intent.putExtra("prayer", prayer);
+            intent.putExtra("alertType", "adhan");
+            intent.setAction("PLAY_ADHAN");
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                mContext.startForegroundService(intent);
+            } else {
+                mContext.startService(intent);
+            }
+
+            Log.d("WebAppInterface", "🔊 Testing adhan for: " + prayer);
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error testing adhan: " + e.getMessage());
+        }
+    }
+
+    /**
+     * اختبار الأذان الذكي — يجدول عبر AlarmManager بعد X ثانية
+     * المستخدم يقدر يقفل التطبيق ولسه هيسمع الأذان!
+     */
+    @JavascriptInterface
+    public void testAdhanDelayed(String prayer, int delaySeconds) {
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager) mContext.getSystemService(
+                    android.content.Context.ALARM_SERVICE);
+            if (am == null)
+                return;
+
+            android.content.Intent intent = new android.content.Intent(mContext,
+                    com.yousef.sunnahpro.adhan.AdhanReceiver.class);
+            intent.putExtra("prayer", prayer);
+            intent.putExtra("alertType", "adhan");
+            intent.setAction("com.yousef.sunnahpro.TEST_ADHAN");
+
+            android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(mContext,
+                    9999, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+
+            long triggerTime = System.currentTimeMillis() + (delaySeconds * 1000L);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerTime, pi);
+                } else {
+                    am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerTime, pi);
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerTime, pi);
+            } else {
+                am.setExact(android.app.AlarmManager.RTC_WAKEUP, triggerTime, pi);
+            }
+
+            Log.d("WebAppInterface", "⏰ Test adhan scheduled for " + prayer
+                    + " in " + delaySeconds + " seconds");
+
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error scheduling test adhan: " + e.getMessage());
+        }
+    }
+
+    /**
+     * إيقاف الأذان
+     */
+    @JavascriptInterface
+    public void stopAdhan() {
+        try {
+            android.content.Intent intent = new android.content.Intent(mContext,
+                    com.yousef.sunnahpro.adhan.AdhanService.class);
+            intent.setAction("STOP_ADHAN");
+            mContext.startService(intent);
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error stopping adhan: " + e.getMessage());
+        }
+    }
+
+    /**
+     * طلب صلاحية الموقع
+     */
+    @JavascriptInterface
+    public void requestLocationPermission() {
+        if (mContext instanceof MainActivity) {
+            ((MainActivity) mContext).runOnUiThread(() -> {
+                if (mContext instanceof MainActivity) {
+                    ((MainActivity) mContext).requestLocationPermission();
+                }
+            });
+        }
+    }
+
+    /**
+     * طلب صلاحية الإشعارات (Android 13+)
+     */
+    @JavascriptInterface
+    public void requestNotificationPermission() {
+        if (mContext instanceof MainActivity) {
+            ((MainActivity) mContext).runOnUiThread(() -> {
+                if (mContext instanceof MainActivity) {
+                    ((MainActivity) mContext).requestNotificationPermission();
+                }
+            });
+        }
+    }
+
+    /**
+     * طلب صلاحية المنبه الدقيق (Android 12+)
+     */
+    @JavascriptInterface
+    public void requestExactAlarmPermission() {
+        if (mContext instanceof MainActivity) {
+            ((MainActivity) mContext).runOnUiThread(() -> {
+                if (mContext instanceof MainActivity) {
+                    ((MainActivity) mContext).requestExactAlarmPermission();
+                }
+            });
+        }
+    }
+
+    /**
+     * فحص صلاحية الموقع
+     */
+    @JavascriptInterface
+    public boolean hasLocationPermission() {
+        return android.content.pm.PackageManager.PERMISSION_GRANTED == androidx.core.content.ContextCompat
+                .checkSelfPermission(mContext,
+                        android.Manifest.permission.ACCESS_FINE_LOCATION);
+    }
+
+    /**
+     * فحص صلاحية الإشعارات
+     */
+    @JavascriptInterface
+    public boolean hasNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return android.content.pm.PackageManager.PERMISSION_GRANTED == androidx.core.content.ContextCompat
+                    .checkSelfPermission(mContext,
+                            android.Manifest.permission.POST_NOTIFICATIONS);
+        }
+        return true; // ما قبل Android 13 مش محتاج صلاحية
+    }
+}

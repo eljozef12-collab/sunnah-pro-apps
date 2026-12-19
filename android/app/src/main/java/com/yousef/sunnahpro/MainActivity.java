@@ -1,0 +1,474 @@
+package com.yousef.sunnahpro;
+
+import android.Manifest;
+import android.app.AlarmManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentSender;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.util.Log;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+import androidx.webkit.WebViewAssetLoader;
+
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.os.Environment;
+
+import com.google.android.gms.auth.api.identity.BeginSignInRequest;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.auth.api.identity.SignInClient;
+import com.google.android.gms.auth.api.identity.SignInCredential;
+import com.google.android.gms.common.api.ApiException;
+
+import java.io.File;
+
+public class MainActivity extends AppCompatActivity {
+
+    private WebView myWebView;
+    private WebAppInterface webAppInterface;
+    private static final String WEB_CLIENT_ID = "535050339950-077ioqlsnt5cdahg3p8iidh6skrgmhdd.apps.googleusercontent.com";
+    private SignInClient oneTapClient;
+    private BeginSignInRequest signInRequest;
+    private static final int REQ_ONE_TAP = 2;
+
+    // Adhan permission request codes
+    private static final int REQ_LOCATION = 3001;
+    private static final int REQ_NOTIFICATION = 3002;
+
+    // 🚀 كلاس عسكري المرور الذكي (Smart Path Handler)
+    private static class SmartPathHandler implements WebViewAssetLoader.PathHandler {
+        private final WebViewAssetLoader.PathHandler hotUpdateHandler;
+        private final WebViewAssetLoader.PathHandler originalHandler;
+        private final File updateDir;
+
+        public SmartPathHandler(Context context, File updateDir) {
+            this.updateDir = updateDir;
+            // الدرج الصغير (الملفات اللي تم تحديثها)
+            this.hotUpdateHandler = new WebViewAssetLoader.InternalStoragePathHandler(context, updateDir);
+            // الخزنة الكبيرة (الملفات الأصلية المقفولة جوه الـ APK)
+            this.originalHandler = new WebViewAssetLoader.AssetsPathHandler(context);
+        }
+
+        @Override
+        @Nullable
+        public WebResourceResponse handle(@NonNull String path) {
+            // 1. عسكري المرور بيبحث في الدرج الصغير الأول
+            File file = new File(updateDir, path);
+            if (file.exists() && file.isFile()) {
+                Log.d("SmartHandler", "Serving from Hot Update: " + path);
+                return hotUpdateHandler.handle(path);
+            }
+
+            // 2. لو ملقاش الملف، بيروح يجيبه من الخزنة الكبيرة فوراً
+            Log.d("SmartHandler", "Serving from Original Assets: " + path);
+            return originalHandler.handle(path);
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        // 🚀 السطر السحري: إرجاع الثيم الأساسي قبل بناء الواجهة
+        setTheme(R.style.Theme_SunnahPro);
+
+        super.onCreate(savedInstanceState);
+
+        // إخفاء الأكشن بار
+        try {
+            if (getSupportActionBar() != null) {
+                getSupportActionBar().hide();
+            }
+        } catch (Exception e) {
+        }
+
+        // إعداد تسجيل الدخول بجوجل
+        oneTapClient = Identity.getSignInClient(this);
+        signInRequest = BeginSignInRequest.builder()
+                .setGoogleIdTokenRequestOptions(BeginSignInRequest.GoogleIdTokenRequestOptions.builder()
+                        .setSupported(true)
+                        .setServerClientId(WEB_CLIENT_ID)
+                        .setFilterByAuthorizedAccounts(false)
+                        .build())
+                .setAutoSelectEnabled(false)
+                .build();
+
+        // 🚀 فحص ما إذا كان التطبيق تم تحديثه بالكامل (APK Update)
+        SharedPreferences prefs = getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
+        int savedApkCode = prefs.getInt("last_apk_version_code", 0);
+        
+        int currentApkCode = 1;
+        try {
+            PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                currentApkCode = (int) pInfo.getLongVersionCode();
+            } else {
+                currentApkCode = pInfo.versionCode;
+            }
+        } catch (Exception ignored) {}
+
+        // إذا كان الإصدار الحالي للـ APK أحدث من المحفوظ، إذن هذا تحديث متجر!
+        if (currentApkCode > savedApkCode) {
+            // 1. مسح أي ملفات ويب قديمة من التحديثات الساخنة
+            File oldUpdatesDir = new File(getFilesDir(), "www_updates");
+            if (oldUpdatesDir.exists()) {
+                deleteRecursive(oldUpdatesDir);
+            }
+            
+            // 2. تحديث الأرقام في الذاكرة
+            String appVersionName = "1.0.0";
+            try {
+                PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+                appVersionName = pInfo.versionName;
+            } catch (Exception ignored) {}
+            
+            prefs.edit()
+                 .putInt("last_apk_version_code", currentApkCode)
+                 .putInt("web_version_code", currentApkCode)
+                 .putString("web_version", appVersionName)
+                 .apply();
+                 
+            Log.d("UpdateSystem", "🚀 تم اكتشاف تحديث للـ APK، تم تنظيف الملفات القديمة.");
+        }
+
+        myWebView = new WebView(this);
+
+        // 🚀 التعديل السحري الجديد: نخلي الويب فيو شفاف أثناء التحميل عشان ميضربش شاشة بيضاء
+        myWebView.setBackgroundColor(Color.TRANSPARENT);
+
+        setContentView(myWebView);
+
+        // 🚀 نظام التنظيف الذكي (Self-Cleaning Mechanism)
+        SharedPreferences prefs = getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
+        int downloadedWebVersion = prefs.getInt("DOWNLOADED_WEB_VERSION", 0);
+        int bundledWebVersion = BuildConfig.BUNDLED_WEB_VERSION;
+
+        if (bundledWebVersion > downloadedWebVersion) {
+            // الـ APK يحتوي على نسخة ويب أحدث، إذن نمسح أي تحديثات ساخنة قديمة من الذاكرة
+            File updateDir = new File(getFilesDir(), "www_updates");
+            deleteRecursive(updateDir); // نستخدم الدالة لمسح المجلد بالكامل
+            
+            // نحدث الذاكرة عشان الموبايل يعرف إننا شغالين على النسخة النظيفة المدمجة
+            prefs.edit().putInt("DOWNLOADED_WEB_VERSION", bundledWebVersion).apply();
+            Log.d("SunnahPro", "🧹 تم تنظيف التحديثات الساخنة القديمة. نستخدم الآن الويب المدمج رقم: " + bundledWebVersion);
+        }
+
+        // إعدادات الـ WebView
+        WebSettings webSettings = myWebView.getSettings();
+        webSettings.setJavaScriptEnabled(true);
+        webSettings.setDomStorageEnabled(true);
+        webSettings.setAllowFileAccess(true);
+        webSettings.setAllowContentAccess(true);
+        // بنلغي الكاش عشان نضمن إن الـ WebView دايماً يسأل عسكري المرور
+        webSettings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+            webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
+
+        // 🚀 إنشاء الدرج الصغير (مجلد www_updates) في ذاكرة الموبايل الداخلية
+        File updateDir = new File(getFilesDir(), "www_updates");
+        if (!updateDir.exists()) {
+            updateDir.mkdirs();
+        }
+
+        // 🚀 إنشاء مجلد الملفات المحلية (الكتب، التفسير، الصوت)
+        File localFilesDir = new File(getFilesDir(), "local_files");
+        if (!localFilesDir.exists()) {
+            localFilesDir.mkdirs();
+        }
+
+        // ربط عسكري المرور بمسارات /assets/ و /local/
+        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new SmartPathHandler(this, updateDir))
+                .addPathHandler("/local/", new WebViewAssetLoader.InternalStoragePathHandler(this, localFilesDir))
+                .build();
+
+        myWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+        });
+
+        // ربط الجافاسكريبت بالأندرويد
+        webAppInterface = new WebAppInterface(this, myWebView);
+        myWebView.addJavascriptInterface(webAppInterface, "Android");
+
+        // تحميل الصفحة الرئيسية
+        myWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+
+        // التعامل مع زر الرجوع
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (myWebView.canGoBack()) {
+                    myWebView.goBack();
+                } else {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // إعادة جدولة الأذان عند فتح التطبيق (بيحدث المواقيت)
+        try {
+            com.yousef.sunnahpro.adhan.AdhanPreferences adhanPrefs = new com.yousef.sunnahpro.adhan.AdhanPreferences(
+                    this);
+            if (adhanPrefs.isAdhanEnabled()) {
+                com.yousef.sunnahpro.adhan.AdhanScheduler.rescheduleAll(this);
+            }
+        } catch (Exception e) {
+            Log.w("MainActivity", "Adhan reschedule on resume failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // إيقاف حساس البوصلة عند الخروج للخلفية (توفير بطارية)
+        if (webAppInterface != null) {
+            webAppInterface.stopCompassSensor();
+        }
+    }
+
+    // ══════════════════════════════════════════════════
+    // طلب صلاحية الموقع
+    // ══════════════════════════════════════════════════
+    public void requestLocationPermission() {
+        if (ContextCompat.checkSelfPermission(this,
+                Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+                    new String[] {
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                    }, REQ_LOCATION);
+        } else {
+            // الصلاحية موجودة بالفعل
+            notifyWebView("onPermissionResult", "'location', true");
+        }
+    }
+
+    // ══════════════════════════════════════════════════
+    // طلب صلاحية الإشعارات
+    // ══════════════════════════════════════════════════
+    public void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this,
+                    Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this,
+                        new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIFICATION);
+            } else {
+                notifyWebView("onPermissionResult", "'notification', true");
+            }
+        } else {
+            notifyWebView("onPermissionResult", "'notification', true");
+        }
+    }
+
+    // ══════════════════════════════════════════════════
+    // طلب صلاحية المنبه الدقيق
+    // ══════════════════════════════════════════════════
+    public void requestExactAlarmPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am != null && !am.canScheduleExactAlarms()) {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } else {
+                notifyWebView("onPermissionResult", "'alarm', true");
+            }
+        } else {
+            notifyWebView("onPermissionResult", "'alarm', true");
+        }
+    }
+
+    // ══════════════════════════════════════════════════
+    // نتيجة طلب الصلاحيات
+    // ══════════════════════════════════════════════════
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+
+        switch (requestCode) {
+            case REQ_LOCATION:
+                notifyWebView("onPermissionResult", "'location', " + granted);
+                break;
+            case REQ_NOTIFICATION:
+                notifyWebView("onPermissionResult", "'notification', " + granted);
+                break;
+        }
+    }
+
+    /** إرسال رسالة للويب */
+    private void notifyWebView(String function, String args) {
+        if (myWebView != null) {
+            runOnUiThread(() -> myWebView.evaluateJavascript(
+                    "if(window." + function + ") window." + function + "(" + args + ");", null));
+        }
+    }
+
+    // متغيرات لتتبع تحميل الـ APK
+    private long downloadId = -1;
+    private BroadcastReceiver downloadReceiver;
+
+    // دالة لحذف الملفات والمجلدات بشكل متكرر (عشان تنظيف التحديثات القديمة)
+    private void deleteRecursive(File fileOrDirectory) {
+        if (fileOrDirectory != null && fileOrDirectory.exists()) {
+            if (fileOrDirectory.isDirectory()) {
+                File[] children = fileOrDirectory.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        deleteRecursive(child);
+                    }
+                }
+            }
+            fileOrDirectory.delete();
+        }
+    }
+
+    // دالة لفتح رابط تحميل الـ APK في المتصفح الخارجي (تم تطويرها لتحميل وتنصيب
+    // التطبيق من الداخل)
+    public void openUpdateLink(String url) {
+        try {
+            Toast.makeText(this, "جاري تنزيل التحديث في الخلفية... ستظهر لك رسالة التثبيت عند الانتهاء.",
+                    Toast.LENGTH_LONG).show();
+
+            // اسم الملف اللي هينزل
+            String fileName = "SunnahPro_Update.apk";
+
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle("تحديث Sunnah Pro");
+            request.setDescription("جاري تنزيل أحدث إصدار من التطبيق...");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+
+            DownloadManager downloadManager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (downloadManager != null) {
+                downloadId = downloadManager.enqueue(request);
+
+                // تسجيل مراقب للاستماع لما التحميل يخلص عشان يفتح شاشة التثبيت
+                if (downloadReceiver == null) {
+                    downloadReceiver = new BroadcastReceiver() {
+                        @Override
+                        public void onReceive(Context context, Intent intent) {
+                            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                            if (id == downloadId) {
+                                installApk(fileName);
+                            }
+                        }
+                    };
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        registerReceiver(downloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                                Context.RECEIVER_EXPORTED);
+                    } else {
+                        registerReceiver(downloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "فشل بدء التحميل الداخلي، جاري التحويل للمتصفح...", Toast.LENGTH_SHORT).show();
+            // كخطة بديلة لو فشل الداونلود لسبب ما، بفتحهوله في المتصفح زي الأول
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            startActivity(intent);
+        }
+    }
+
+    // دالة لتشغيل ملف الـ APK وطلب تثبيته أوتوماتيكياً
+    private void installApk(String fileName) {
+        try {
+            File file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    fileName);
+            if (!file.exists())
+                return;
+
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Uri apkUri;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                // اسم الخزنة لازم يطابق الـ authorities في الـ Manifest
+                apkUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            } else {
+                apkUri = Uri.fromFile(file);
+            }
+
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "فشل بدء التثبيت التلقائي", Toast.LENGTH_SHORT).show();
+            Log.e("InstallAPK", "Error: " + e.getMessage());
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (downloadReceiver != null) {
+            try {
+                unregisterReceiver(downloadReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public void startNativeGoogleSignIn() {
+        oneTapClient.beginSignIn(signInRequest)
+                .addOnSuccessListener(this, result -> {
+                    try {
+                        startIntentSenderForResult(
+                                result.getPendingIntent().getIntentSender(), REQ_ONE_TAP,
+                                null, 0, 0, 0);
+                    } catch (IntentSender.SendIntentException e) {
+                        Log.e("GoogleSignIn", "Couldn't start One Tap UI: " + e.getLocalizedMessage());
+                    }
+                })
+                .addOnFailureListener(this, e -> {
+                    Log.e("GoogleSignIn", "Failure: " + e.getLocalizedMessage());
+                });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_ONE_TAP) {
+            try {
+                SignInCredential credential = oneTapClient.getSignInCredentialFromIntent(data);
+                String idToken = credential.getGoogleIdToken();
+                if (idToken != null) {
+                    myWebView.evaluateJavascript(
+                            "if(window.handleAndroidGoogleLogin) window.handleAndroidGoogleLogin('" + idToken + "');",
+                            null);
+                }
+            } catch (ApiException e) {
+                Log.e("GoogleSignIn", "Error getting credential", e);
+            }
+        }
+    }
+}
