@@ -28,8 +28,10 @@ public class AdhanPreferences {
     // مفاتيح عامة
     private static final String KEY_SELECTED_MUADHIN = "selected_muadhin";
     private static final String KEY_SELECTED_THEME = "selected_theme";
+    private static final String KEY_FAJR_SPECIAL_BG = "fajr_special_bg";
     private static final String KEY_ADHAN_ENABLED = "adhan_enabled";
     private static final String KEY_PRE_ADHAN_ALERT = "pre_adhan_alert";
+    private static final String KEY_PRE_ADHAN_MINUTES = "pre_adhan_minutes";
     private static final String KEY_IQAMA_TIMER = "iqama_timer";
     private static final String KEY_VIBRATION = "vibration_enabled";
 
@@ -83,9 +85,12 @@ public class AdhanPreferences {
                 editor.putString(KEY_SELECTED_MUADHIN, config.getString("muadhin"));
             }
 
-            // الثيم
+            // الثيم + خلفية الفجر الخاصة
             if (config.has("theme")) {
                 editor.putString(KEY_SELECTED_THEME, config.getString("theme"));
+            }
+            if (config.has("fajrSpecialBg")) {
+                editor.putString(KEY_FAJR_SPECIAL_BG, config.getString("fajrSpecialBg"));
             }
 
             // إعدادات كل صلاة
@@ -101,12 +106,19 @@ public class AdhanPreferences {
                         if (ps.has("alertType")) {
                             editor.putString("alertType_" + prayer, ps.getString("alertType"));
                         }
+                        if (ps.has("offsetMinutes")) {
+                            editor.putInt("offset_" + prayer, ps.optInt("offsetMinutes", 0));
+                        }
+                        if (ps.has("iqamaMinutes")) {
+                            editor.putInt("iqama_" + prayer, ps.optInt("iqamaMinutes", "fajr".equals(prayer) ? 20 : 15));
+                        }
                     }
                 }
             }
 
             // خيارات عامة
             editor.putBoolean(KEY_PRE_ADHAN_ALERT, config.optBoolean("preAdhanAlert", false));
+            editor.putInt(KEY_PRE_ADHAN_MINUTES, Math.max(0, config.optInt("preAdhanMinutes", 10)));
             editor.putBoolean(KEY_IQAMA_TIMER, config.optBoolean("iqamaTimer", false));
             editor.putBoolean(KEY_VIBRATION, config.optBoolean("vibration", true));
 
@@ -176,8 +188,24 @@ public class AdhanPreferences {
         return getSelectedTheme();
     }
 
+    public String getFajrSpecialBg() {
+        return prefs.getString(KEY_FAJR_SPECIAL_BG, "none");
+    }
+
     public boolean isPreAdhanAlertEnabled() {
         return prefs.getBoolean(KEY_PRE_ADHAN_ALERT, false);
+    }
+
+    public int getPreAdhanMinutes() {
+        return Math.max(0, prefs.getInt(KEY_PRE_ADHAN_MINUTES, 10));
+    }
+
+    public int getPrayerOffsetMinutes(String prayer) {
+        return prefs.getInt("offset_" + prayer, 0);
+    }
+
+    public int getPrayerIqamaMinutes(String prayer) {
+        return prefs.getInt("iqama_" + prayer, "fajr".equals(prayer) ? 20 : 15);
     }
 
     public boolean isVibrationEnabled() {

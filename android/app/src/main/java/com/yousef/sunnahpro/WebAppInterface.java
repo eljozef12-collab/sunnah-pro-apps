@@ -1,9 +1,11 @@
 package com.yousef.sunnahpro;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -660,5 +662,134 @@ public class WebAppInterface {
                             android.Manifest.permission.POST_NOTIFICATIONS);
         }
         return true; // ما قبل Android 13 مش محتاج صلاحية
+    }
+
+    /**
+     * فحص صلاحية المنبّه الدقيق (Android 12+)
+     */
+    @JavascriptInterface
+    public boolean canScheduleExactAlarms() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            android.app.AlarmManager am = (android.app.AlarmManager) mContext
+                    .getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        }
+        return true;
+    }
+
+    /**
+     * فحص صلاحية الشاشة الكاملة فوق القفل (Android 14+)
+     */
+    @JavascriptInterface
+    public boolean canUseFullScreenIntent() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            android.app.NotificationManager nm = (android.app.NotificationManager) mContext
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm != null && nm.canUseFullScreenIntent();
+        }
+        return true;
+    }
+
+    /**
+     * فتح إعدادات صلاحية الشاشة الكاملة فوق القفل (Android 14+)
+     */
+    @JavascriptInterface
+    public void requestFullScreenIntentPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                intent.setData(Uri.parse("package:" + mContext.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                mContext.startActivity(intent);
+            } catch (Exception e) {
+                Log.e("WebAppInterface", "Error requesting full screen intent: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * فحص صلاحية الظهور فوق التطبيقات الأخرى
+     */
+    @JavascriptInterface
+    public boolean canDrawOverlays() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return android.provider.Settings.canDrawOverlays(mContext);
+        }
+        return true;
+    }
+
+    /**
+     * فتح إعدادات صلاحية الظهور فوق التطبيقات الأخرى
+     */
+    @JavascriptInterface
+    public void requestOverlayPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + mContext.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                mContext.startActivity(intent);
+            } catch (Exception e) {
+                Log.e("WebAppInterface", "Error requesting overlay permission: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * فحص استثناء توفير البطارية
+     */
+    @JavascriptInterface
+    public boolean isIgnoringBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            android.os.PowerManager pm = (android.os.PowerManager) mContext
+                    .getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(mContext.getPackageName());
+        }
+        return true;
+    }
+
+    /**
+     * طلب استثناء توفير البطارية
+     */
+    @JavascriptInterface
+    public void requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + mContext.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                mContext.startActivity(intent);
+            } catch (Exception e) {
+                Log.e("WebAppInterface", "Error requesting battery optimization ignore: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * غفوة الأذان (مؤقت جديد بعد X دقيقة)
+     */
+    @JavascriptInterface
+    public void snoozeAdhan(int minutes) {
+        try {
+            stopAdhan();
+            com.yousef.sunnahpro.adhan.AdhanScheduler.scheduleSnooze(mContext, Math.max(1, minutes), "dhuhr");
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error snoozing adhan: " + e.getMessage());
+        }
+    }
+
+    /**
+     * كتم/إلغاء كتم صوت الأذان الحالي
+     */
+    @JavascriptInterface
+    public void muteAdhan(boolean muted) {
+        try {
+            Intent muteIntent = new Intent(mContext, com.yousef.sunnahpro.adhan.AdhanService.class);
+            muteIntent.setAction("MUTE_ADHAN");
+            muteIntent.putExtra("isMuted", muted);
+            mContext.startService(muteIntent);
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error muting adhan: " + e.getMessage());
+        }
     }
 }

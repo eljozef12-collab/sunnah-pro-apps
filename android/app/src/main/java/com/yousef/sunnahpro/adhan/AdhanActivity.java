@@ -139,6 +139,16 @@ public class AdhanActivity extends AppCompatActivity {
             muteIntent.putExtra("isMuted", isMuted);
             startService(muteIntent);
         }
+
+        @android.webkit.JavascriptInterface
+        public void snoozeAdhan(int minutes) {
+            runOnUiThread(() -> {
+                String prayer = getIntent().getStringExtra("prayer");
+                AdhanScheduler.scheduleSnooze(AdhanActivity.this, Math.max(1, minutes), prayer);
+                stopAdhanService();
+                finish();
+            });
+        }
     }
 
     private void loadTheme() {
@@ -146,7 +156,7 @@ public class AdhanActivity extends AppCompatActivity {
         if (prayer == null)
             prayer = "dhuhr";
 
-        // اقرأ الثيم المحفوظ
+        // اقرأ الثيم والمواقيت المحفوظة
         AdhanPreferences prefs = new AdhanPreferences(this);
         String theme = prefs.getTheme();
 
@@ -173,8 +183,19 @@ public class AdhanActivity extends AppCompatActivity {
                 break;
         }
 
-        String url = "file:///android_asset/assets/templates/azan/" + themeFile;
-        webView.loadUrl(url);
+        android.net.Uri.Builder uri = android.net.Uri.parse("file:///android_asset/assets/templates/azan/" + themeFile)
+                .buildUpon()
+                .appendQueryParameter("prayer", prayer)
+                .appendQueryParameter("theme", theme != null ? theme : "classic");
+        for (String p : AdhanPreferences.PRAYERS) {
+            String t = prefs.getPrayerTime(p);
+            if (t != null && !t.isEmpty()) uri.appendQueryParameter(p, t);
+        }
+        String fajrBg = prefs.getFajrSpecialBg();
+        if ("fajr".equals(prayer) && fajrBg != null && !"none".equals(fajrBg)) {
+            uri.appendQueryParameter("fajrBg", fajrBg);
+        }
+        webView.loadUrl(uri.build().toString());
     }
 
     private void stopAdhanService() {

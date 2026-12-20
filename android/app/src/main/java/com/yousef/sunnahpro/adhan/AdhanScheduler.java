@@ -162,9 +162,10 @@ public class AdhanScheduler {
             Log.d(TAG, "⏰ Scheduled " + prayer + " at " + sdf.format(new Date(triggerTime))
                     + " [" + alertType + "]");
 
-            // ── جدول التنبيه المسبق (قبل 10 دقائق) ──
-            if (prefs.isPreAdhanAlertEnabled()) {
-                long preTrigger = triggerTime - (10 * 60 * 1000L);
+            // ── جدول التنبيه المسبق حسب اختيار المستخدم ──
+            int preMins = prefs.getPreAdhanMinutes();
+            if (prefs.isPreAdhanAlertEnabled() && preMins > 0) {
+                long preTrigger = triggerTime - (preMins * 60 * 1000L);
                 if (preTrigger > System.currentTimeMillis()) {
                     schedulePreAdhanAlarm(context, alarmManager, preTrigger, triggerTime, prayer,
                             PRE_PRAYER_RC.get(prayer));
@@ -214,23 +215,34 @@ public class AdhanScheduler {
         PendingIntent pi = PendingIntent.getBroadcast(context, requestCode, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        // أعلى أولوية منبه قانونية في أندرويد (setAlarmClock) — تتجاوز Doze mode
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi);
-                } else {
-                    // Fallback لو المستخدم مديش الصلاحية
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi);
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Intent showIntent = new Intent(context, com.yousef.sunnahpro.MainActivity.class);
+                showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent showPi = PendingIntent.getActivity(context, requestCode + 500, showIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerTime, showPi);
+                am.setAlarmClock(info, pi);
             } else {
                 am.setExact(AlarmManager.RTC_WAKEUP, triggerTime, pi);
             }
         } catch (SecurityException e) {
-            Log.e(TAG, "❌ Cannot schedule exact alarm: " + e.getMessage());
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi);
+            Log.e(TAG, "❌ Cannot schedule AlarmClock: " + e.getMessage());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi);
+            }
         }
+    }
+
+    /** غفوة الأذان: يجدول منبه واحد بعد `minutes` دقيقة بأولوية AlarmClock. */
+    public static void scheduleSnooze(Context context, int minutes, String prayer) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        int safeMins = Math.max(1, minutes);
+        long triggerTime = System.currentTimeMillis() + (safeMins * 60 * 1000L);
+        scheduleExactAlarm(context, am, triggerTime, prayer != null ? prayer : "dhuhr", "adhan", 9998, false);
+        Log.d(TAG, "😴 Snoozed adhan for " + safeMins + " min");
     }
 
     // ── جدولة التنبيه المسبق ──

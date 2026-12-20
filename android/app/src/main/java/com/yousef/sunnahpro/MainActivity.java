@@ -217,16 +217,21 @@ public class MainActivity extends AppCompatActivity {
         // تحميل الصفحة الرئيسية
         myWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
 
-        // التعامل مع زر الرجوع
+        // التعامل مع زر الرجوع — يفوّض إلى Unified LIFO backStack في الويب أولاً
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (myWebView.canGoBack()) {
-                    myWebView.goBack();
-                } else {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
-                }
+                myWebView.evaluateJavascript(
+                        "(function(){ if (typeof window.handleHardwareBack === 'function') { window.handleHardwareBack(); return true; } return false; })()",
+                        value -> {
+                            if ("true".equals(value)) return;
+                            if (myWebView.canGoBack()) {
+                                myWebView.goBack();
+                            } else {
+                                setEnabled(false);
+                                getOnBackPressedDispatcher().onBackPressed();
+                            }
+                        });
             }
         });
     }

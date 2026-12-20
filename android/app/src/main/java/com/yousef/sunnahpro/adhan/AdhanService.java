@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
@@ -44,6 +45,8 @@ public class AdhanService extends Service {
 
     private MediaPlayer mediaPlayer;
     private PowerManager.WakeLock wakeLock;
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
 
     private static final Map<String, String> PRAYER_NAMES = new HashMap<>();
 
@@ -146,9 +149,12 @@ public class AdhanService extends Service {
 
             AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM) // ده بيخلي الصوت يشتغل حتى في الصامت
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
             mediaPlayer.setAudioAttributes(attrs);
+
+            // طلب أولوية صوت حصرية مؤقتة لكتم/إيقاف أي صوت أو أذان آخر شغال
+            requestExclusiveAudioFocus(attrs);
 
             // محاولة تشغيل الملف الصوتي
             boolean audioLoaded = false;
@@ -327,10 +333,49 @@ public class AdhanService extends Service {
         }
     }
 
+    private void requestExclusiveAudioFocus(AudioAttributes attrs) {
+        try {
+            audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setOnAudioFocusChangeListener(focusChange -> {
+                            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                                stopAdhan();
+                            }
+                        })
+                        .build();
+                audioManager.requestAudioFocus(audioFocusRequest);
+            } else {
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "AudioFocus request warning: " + e.getMessage());
+        }
+    }
+
+    private void abandonExclusiveAudioFocus() {
+        try {
+            if (audioManager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+                audioFocusRequest = null;
+            } else {
+                audioManager.abandonAudioFocus(null);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "AudioFocus abandon warning: " + e.getMessage());
+        }
+    }
+
     // ══════════════════════════════════════════════════
     // إيقاف الأذان ──
     // ══════════════════════════════════════════════════
     private void stopAdhan() {
+        abandonExclusiveAudioFocus();
         if (mediaPlayer != null) {
             try {
                 if (mediaPlayer.isPlaying())
