@@ -14,6 +14,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
+import android.webkit.ConsoleMessage;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -42,6 +46,9 @@ import com.google.android.gms.auth.api.identity.SignInCredential;
 import com.google.android.gms.common.api.ApiException;
 
 import java.io.File;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -55,6 +62,50 @@ public class MainActivity extends AppCompatActivity {
     // Adhan permission request codes
     private static final int REQ_LOCATION = 3001;
     private static final int REQ_NOTIFICATION = 3002;
+
+    // Track one-shot recovery from corrupted/stale hot-update files
+    private boolean recoveredFromHotUpdate = false;
+    private static final String START_URL = "https://appassets.androidplatform.net/assets/index.html";
+
+    // Explicit MIME map avoids Android ROMs returning text/plain for ES modules (.js/.mjs)
+    private static @Nullable String guessSafeMimeType(@NonNull String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
+        if (lower.endsWith(".css")) return "text/css";
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+        if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".ico")) return "image/x-icon";
+        if (lower.endsWith(".woff2")) return "font/woff2";
+        if (lower.endsWith(".woff")) return "font/woff";
+        if (lower.endsWith(".ttf")) return "font/ttf";
+        if (lower.endsWith(".otf")) return "font/otf";
+        if (lower.endsWith(".wasm")) return "application/wasm";
+        return null;
+    }
+
+    private static @Nullable WebResourceResponse withSafeMime(@Nullable WebResourceResponse res, @NonNull String path) {
+        if (res == null) return null;
+        String mime = guessSafeMimeType(path);
+        if (mime != null) {
+            res.setMimeType(mime);
+            if (mime.startsWith("text/") || mime.equals("application/javascript") || mime.equals("application/json")) {
+                res.setEncoding("UTF-8");
+            }
+        }
+        Map<String, String> headers = res.getResponseHeaders();
+        Map<String, String> nextHeaders = headers != null ? new HashMap<>(headers) : new HashMap<>();
+        if (!nextHeaders.containsKey("Access-Control-Allow-Origin")) {
+            nextHeaders.put("Access-Control-Allow-Origin", "*");
+        }
+        res.setResponseHeaders(nextHeaders);
+        return res;
+    }
 
     // 🚀 كلاس عسكري المرور الذكي (Smart Path Handler)
     private static class SmartPathHandler implements WebViewAssetLoader.PathHandler {
@@ -73,16 +124,20 @@ public class MainActivity extends AppCompatActivity {
         @Override
         @Nullable
         public WebResourceResponse handle(@NonNull String path) {
+            String normalized = path.startsWith("/") ? path.substring(1) : path;
             // 1. عسكري المرور بيبحث في الدرج الصغير الأول
-            File file = new File(updateDir, path);
+            File file = new File(updateDir, normalized);
             if (file.exists() && file.isFile()) {
-                Log.d("SmartHandler", "Serving from Hot Update: " + path);
-                return hotUpdateHandler.handle(path);
+                WebResourceResponse hot = withSafeMime(hotUpdateHandler.handle(normalized), normalized);
+                if (hot != null) {
+                    Log.d("SmartHandler", "Serving from Hot Update: " + normalized);
+                    return hot;
+                }
             }
 
             // 2. لو ملقاش الملف، بيروح يجيبه من الخزنة الكبيرة فوراً
-            Log.d("SmartHandler", "Serving from Original Assets: " + path);
-            return originalHandler.handle(path);
+            Log.d("SmartHandler", "Serving from Original Assets: " + normalized);
+            return withSafeMime(originalHandler.handle(normalized), normalized);
         }
     }
 
@@ -150,13 +205,6 @@ public class MainActivity extends AppCompatActivity {
             Log.d("UpdateSystem", "🚀 تم اكتشاف تحديث للـ APK، تم تنظيف الملفات القديمة.");
         }
 
-        myWebView = new WebView(this);
-
-        // 🚀 التعديل السحري الجديد: نخلي الويب فيو شفاف أثناء التحميل عشان ميضربش شاشة بيضاء
-        myWebView.setBackgroundColor(Color.TRANSPARENT);
-
-        setContentView(myWebView);
-
         // 🚀 نظام التنظيف الذكي (Self-Cleaning Mechanism)
         prefs = getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
         int downloadedWebVersion = prefs.getInt("DOWNLOADED_WEB_VERSION", 0);
@@ -166,56 +214,13 @@ public class MainActivity extends AppCompatActivity {
             // الـ APK يحتوي على نسخة ويب أحدث، إذن نمسح أي تحديثات ساخنة قديمة من الذاكرة
             File updateDir = new File(getFilesDir(), "www_updates");
             deleteRecursive(updateDir); // نستخدم الدالة لمسح المجلد بالكامل
-            
+
             // نحدث الذاكرة عشان الموبايل يعرف إننا شغالين على النسخة النظيفة المدمجة
             prefs.edit().putInt("DOWNLOADED_WEB_VERSION", bundledWebVersion).apply();
             Log.d("SunnahPro", "🧹 تم تنظيف التحديثات الساخنة القديمة. نستخدم الآن الويب المدمج رقم: " + bundledWebVersion);
         }
 
-        // إعدادات الـ WebView
-        WebSettings webSettings = myWebView.getSettings();
-        webSettings.setJavaScriptEnabled(true);
-        webSettings.setDomStorageEnabled(true);
-        webSettings.setAllowFileAccess(true);
-        webSettings.setAllowContentAccess(true);
-        // بنلغي الكاش عشان نضمن إن الـ WebView دايماً يسأل عسكري المرور
-        webSettings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
-            webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        }
-
-        // 🚀 إنشاء الدرج الصغير (مجلد www_updates) في ذاكرة الموبايل الداخلية
-        File updateDir = new File(getFilesDir(), "www_updates");
-        if (!updateDir.exists()) {
-            updateDir.mkdirs();
-        }
-
-        // 🚀 إنشاء مجلد الملفات المحلية (الكتب، التفسير، الصوت)
-        File localFilesDir = new File(getFilesDir(), "local_files");
-        if (!localFilesDir.exists()) {
-            localFilesDir.mkdirs();
-        }
-
-        // ربط عسكري المرور بمسارات /assets/ و /local/
-        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", new SmartPathHandler(this, updateDir))
-                .addPathHandler("/local/", new WebViewAssetLoader.InternalStoragePathHandler(this, localFilesDir))
-                .build();
-
-        myWebView.setWebViewClient(new WebViewClient() {
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return assetLoader.shouldInterceptRequest(request.getUrl());
-            }
-        });
-
-        // ربط الجافاسكريبت بالأندرويد
-        webAppInterface = new WebAppInterface(this, myWebView);
-        myWebView.addJavascriptInterface(webAppInterface, "Android");
-
-        // تحميل الصفحة الرئيسية
-        myWebView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+        setupAndLoadWebView();
 
         // التعامل مع زر الرجوع — يفوّض إلى Unified LIFO backStack في الويب أولاً
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -234,6 +239,128 @@ public class MainActivity extends AppCompatActivity {
                         });
             }
         });
+    }
+
+    private void tryRecoverFromHotUpdate(String reason) {
+        if (recoveredFromHotUpdate) return;
+        File updateDir = new File(getFilesDir(), "www_updates");
+        File[] files = updateDir.listFiles();
+        if (files == null || files.length == 0) return;
+
+        recoveredFromHotUpdate = true;
+        Log.w("MainActivity", "Wiping stale/broken www_updates and reloading bundled assets. Reason: " + reason);
+        deleteRecursive(updateDir);
+        updateDir.mkdirs();
+        if (myWebView != null) {
+            runOnUiThread(() -> myWebView.loadUrl(START_URL));
+        }
+    }
+
+    private void setupAndLoadWebView() {
+        if (myWebView != null) {
+            try {
+                myWebView.destroy();
+            } catch (Exception ignored) {}
+        }
+
+        myWebView = new WebView(this);
+        // Solid theme background prevents transparent GPU compositor black/flicker bugs on tablets
+        myWebView.setBackgroundColor(Color.parseColor("#020a0a"));
+        setContentView(myWebView);
+
+        WebSettings webSettings = myWebView.getSettings();
+        webSettings.setJavaScriptEnabled(true);
+        webSettings.setDomStorageEnabled(true);
+        webSettings.setDatabaseEnabled(true);
+        webSettings.setAllowFileAccess(true);
+        webSettings.setAllowContentAccess(true);
+        webSettings.setMediaPlaybackRequiresUserGesture(false);
+        // بنلغي الكاش عشان نضمن إن الـ WebView دايماً يسأل عسكري المرور
+        webSettings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
+
+        File updateDir = new File(getFilesDir(), "www_updates");
+        if (!updateDir.exists()) {
+            updateDir.mkdirs();
+        }
+
+        File localFilesDir = new File(getFilesDir(), "local_files");
+        if (!localFilesDir.exists()) {
+            localFilesDir.mkdirs();
+        }
+
+        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new SmartPathHandler(this, updateDir))
+                .addPathHandler("/local/", new WebViewAssetLoader.InternalStoragePathHandler(this, localFilesDir))
+                .build();
+
+        myWebView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    Log.e("WebViewJS", consoleMessage.message() + " (" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber() + ")");
+                }
+                return super.onConsoleMessage(consoleMessage);
+            }
+        });
+
+        myWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request == null || request.getUrl() == null) return;
+                String url = request.getUrl().toString();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Log.e("WebViewErr", "Error " + error.getErrorCode() + " " + error.getDescription() + " on " + url);
+                }
+                if (request.isForMainFrame() || url.startsWith("https://appassets.androidplatform.net/assets/")) {
+                    if (url.endsWith(".js") || url.endsWith(".mjs") || url.endsWith(".css") || request.isForMainFrame()) {
+                        tryRecoverFromHotUpdate("load error on " + url);
+                    }
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request == null || request.getUrl() == null || errorResponse == null) return;
+                String url = request.getUrl().toString();
+                if (url.startsWith("https://appassets.androidplatform.net/assets/") && errorResponse.getStatusCode() >= 400) {
+                    Log.e("WebViewHttp", "HTTP " + errorResponse.getStatusCode() + " on " + url);
+                    if (url.endsWith(".js") || url.endsWith(".mjs") || url.endsWith(".css") || request.isForMainFrame()) {
+                        tryRecoverFromHotUpdate("HTTP " + errorResponse.getStatusCode() + " on " + url);
+                    }
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Log.e("WebViewCrash", "Render process gone (didCrash=" + detail.didCrash() + "), recreating WebView");
+                } else {
+                    Log.e("WebViewCrash", "Render process gone, recreating WebView");
+                }
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        setupAndLoadWebView();
+                    }
+                });
+                return true;
+            }
+        });
+
+        webAppInterface = new WebAppInterface(this, myWebView);
+        myWebView.addJavascriptInterface(webAppInterface, "Android");
+
+        myWebView.loadUrl(START_URL);
     }
 
     @Override
@@ -469,6 +596,13 @@ public class MainActivity extends AppCompatActivity {
                 unregisterReceiver(downloadReceiver);
             } catch (Exception ignored) {
             }
+        }
+        if (myWebView != null) {
+            try {
+                myWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            myWebView = null;
         }
     }
 
