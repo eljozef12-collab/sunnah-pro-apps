@@ -844,4 +844,75 @@ public class WebAppInterface {
     public void clearMediaNotification() {
         com.yousef.sunnahpro.media.MediaPlaybackService.stop(mContext);
     }
+
+    // ============================================================
+    // 🔔 Official Android System Notifications (Broadcasts & Live Updates)
+    // ============================================================
+
+    @JavascriptInterface
+    public void showNotification(String title, String body, String kind) {
+        if (title == null || title.trim().isEmpty()) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                int perm = androidx.core.content.ContextCompat.checkSelfPermission(
+                        mContext,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                );
+                if (perm != PackageManager.PERMISSION_GRANTED) return;
+            }
+
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            boolean isUpdate = "update".equalsIgnoreCase(kind) || "warning".equalsIgnoreCase(kind);
+            String channelId = isUpdate ? "sunnah_pro_updates" : "sunnah_pro_notices";
+            String channelName = isUpdate ? "تحديثات سُنّة برو" : "إشعارات وتنبيهات سُنّة برو";
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.NotificationChannel channel = new android.app.NotificationChannel(
+                        channelId,
+                        channelName,
+                        isUpdate
+                                ? android.app.NotificationManager.IMPORTANCE_HIGH
+                                : android.app.NotificationManager.IMPORTANCE_DEFAULT
+                );
+                channel.setDescription("إشعارات سُنّة برو الرسمية والتحديثات والتذكيرات الإيمانية");
+                channel.enableLights(true);
+                channel.setLightColor(0xFFD4AF37);
+                nm.createNotificationChannel(channel);
+            }
+
+            Intent launchIntent = new Intent(mContext, MainActivity.class);
+            launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int pendingFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    ? android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                    : android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    mContext,
+                    channelId.hashCode(),
+                    launchIntent,
+                    pendingFlags
+            );
+
+            String safeBody = body != null ? body.trim() : "";
+            androidx.core.app.NotificationCompat.Builder builder =
+                    new androidx.core.app.NotificationCompat.Builder(mContext, channelId)
+                            .setSmallIcon(R.mipmap.ic_launcher)
+                            .setContentTitle(title.trim())
+                            .setContentText(safeBody)
+                            .setStyle(new androidx.core.app.NotificationCompat.BigTextStyle().bigText(safeBody))
+                            .setColor(0xFFD4AF37)
+                            .setAutoCancel(true)
+                            .setContentIntent(pi)
+                            .setPriority(isUpdate
+                                    ? androidx.core.app.NotificationCompat.PRIORITY_HIGH
+                                    : androidx.core.app.NotificationCompat.PRIORITY_DEFAULT);
+
+            int notifId = isUpdate ? 4201 : (4300 + (Math.abs(title.hashCode()) % 500));
+            nm.notify(notifId, builder.build());
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error showing system notification: " + e.getMessage());
+        }
+    }
 }
