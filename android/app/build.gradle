@@ -75,4 +75,7 @@ dependencies {
     // ظ…ظƒطھط¨ط© ط­ط³ط§ط¨ ظ…ظˆط§ظ‚ظٹطھ ط§ظ„طµظ„ط§ط© â€” Batoul Apps (ظ…ط³طھظ‚ط±ط© + ط£ظˆظپظ„ط§ظٹظ† + ط¨ط¯ظˆظ† dependencies)
     // ظ…ط³طھط®ط¯ظ…ط© ظپظٹ ط¢ظ„ط§ظپ ط§ظ„طھط·ط¨ظٹظ‚ط§طھ ط§ظ„ط¥ط³ظ„ط§ظ…ظٹط© â€” ط¯ظ‚ط© ط¹ط§ظ„ظٹط© ط¬ط¯ط§ظ‹
     implementation 'com.batoulapps.adhan:adhan:1.2.1'
+
+    // MediaSessionCompat + MediaStyle notifications for lock-screen / shade media controls
+    implementation 'androidx.media:media:1.7.0'
 }

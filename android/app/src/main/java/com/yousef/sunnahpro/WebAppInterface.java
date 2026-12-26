@@ -30,6 +30,7 @@ public class WebAppInterface {
     WebAppInterface(Context c, WebView w) {
         mContext = c;
         mWebView = w;
+        com.yousef.sunnahpro.media.MediaPlaybackService.setWebView(w);
     }
 
     // ============================================================
@@ -791,5 +792,56 @@ public class WebAppInterface {
         } catch (Exception e) {
             Log.e("WebAppInterface", "Error muting adhan: " + e.getMessage());
         }
+    }
+
+    // ============================================================
+    // 🎵 Lock-screen / Notification Media Controls Bridge
+    // ============================================================
+
+    @JavascriptInterface
+    public void updateMediaNotification(String json) {
+        if (json == null || json.trim().isEmpty()) return;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(json);
+            String title = obj.optString("title", "Sunnah Pro");
+            String subtitle = obj.optString("subtitle", "Sunnah Pro");
+            String album = obj.optString("album", "Sunnah Pro");
+            String coverUrl = obj.optString("coverUrl", "");
+            boolean isPlaying = obj.optBoolean("isPlaying", false);
+            boolean isLive = obj.optBoolean("isLive", false);
+            boolean hasQueue = obj.optBoolean("hasQueue", false);
+            double positionSec = obj.optDouble("positionSec", 0.0);
+            double durationSec = obj.optDouble("durationSec", 0.0);
+
+            long positionMs = Double.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 1000.0) : 0L;
+            long durationMs = Double.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec * 1000.0) : 0L;
+
+            com.yousef.sunnahpro.media.MediaPlaybackService.setWebView(mWebView);
+
+            Intent intent = new Intent(mContext, com.yousef.sunnahpro.media.MediaPlaybackService.class);
+            intent.setAction(com.yousef.sunnahpro.media.MediaPlaybackService.ACTION_UPDATE);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_TITLE, title);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_SUBTITLE, subtitle);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_ALBUM, album);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_COVER_URL, coverUrl);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_IS_PLAYING, isPlaying);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_IS_LIVE, isLive);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_HAS_QUEUE, hasQueue);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_POSITION_MS, positionMs);
+            intent.putExtra(com.yousef.sunnahpro.media.MediaPlaybackService.EXTRA_DURATION_MS, durationMs);
+
+            if (isPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                androidx.core.content.ContextCompat.startForegroundService(mContext, intent);
+            } else {
+                mContext.startService(intent);
+            }
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "Error updating media notification: " + e.getMessage());
+        }
+    }
+
+    @JavascriptInterface
+    public void clearMediaNotification() {
+        com.yousef.sunnahpro.media.MediaPlaybackService.stop(mContext);
     }
 }

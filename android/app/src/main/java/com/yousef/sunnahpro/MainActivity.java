@@ -598,6 +598,8 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (myWebView != null) {
+            com.yousef.sunnahpro.media.MediaPlaybackService.clearWebView(myWebView);
+            com.yousef.sunnahpro.media.MediaPlaybackService.stop(this);
             try {
                 myWebView.destroy();
             } catch (Exception ignored) {
