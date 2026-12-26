@@ -12,8 +12,6 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
@@ -46,6 +44,10 @@ import java.util.concurrent.Executors;
 /**
  * Native Foreground Media Service bridging WebView HTML5/HLS audio to Android's
  * MediaSessionCompat, lock screen, and notification shade controls (API 24–36).
+ *
+ * AudioFocus is intentionally NOT requested here: Chromium WebView manages Android
+ * AudioFocus for its own &lt;audio&gt; element. Requesting AUDIOFOCUS_GAIN in this
+ * service fights WebView in the same process and immediately pauses playback.
  */
 public class MediaPlaybackService extends Service {
 
@@ -98,10 +100,6 @@ public class MediaPlaybackService extends Service {
 
     private MediaSessionCompat mediaSession;
     private PowerManager.WakeLock wakeLock;
-    private AudioManager audioManager;
-    private AudioFocusRequest audioFocusRequest;
-    private boolean hasAudioFocus = false;
-    private boolean resumeOnFocusGain = false;
     private boolean noisyReceiverRegistered = false;
     private boolean foregroundStarted = false;
 
@@ -122,49 +120,11 @@ public class MediaPlaybackService extends Service {
     private Bitmap currentArtwork;
     private String loadedArtworkUrl = "";
 
-    private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
-        switch (focusChange) {
-            case AudioManager.AUDIOFOCUS_LOSS:
-                resumeOnFocusGain = false;
-                hasAudioFocus = false;
-                if (currentIsPlaying) {
-                    currentIsPlaying = false;
-                    releaseWakeLock();
-                    updateSessionAndNotification();
-                    dispatchJsAction("pause", null);
-                }
-                break;
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                if (currentIsPlaying) {
-                    resumeOnFocusGain = true;
-                    currentIsPlaying = false;
-                    releaseWakeLock();
-                    updateSessionAndNotification();
-                    dispatchJsAction("pause", null);
-                }
-                break;
-            case AudioManager.AUDIOFOCUS_GAIN:
-                hasAudioFocus = true;
-                if (resumeOnFocusGain) {
-                    resumeOnFocusGain = false;
-                    currentIsPlaying = true;
-                    acquireWakeLock();
-                    updateSessionAndNotification();
-                    dispatchJsAction("play", null);
-                }
-                break;
-            default:
-                break;
-        }
-    };
-
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && currentIsPlaying) {
                 Log.d(TAG, "Headphones disconnected — pausing playback");
-                resumeOnFocusGain = false;
                 currentIsPlaying = false;
                 releaseWakeLock();
                 updateSessionAndNotification();
@@ -176,7 +136,6 @@ public class MediaPlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         createNotificationChannel();
         defaultArtwork = decodeDefaultArtwork();
         currentArtwork = defaultArtwork;
@@ -265,8 +224,6 @@ public class MediaPlaybackService extends Service {
         currentDurationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, 0L));
 
         if (currentIsPlaying) {
-            resumeOnFocusGain = false;
-            requestAudioFocus();
             acquireWakeLock();
         } else {
             releaseWakeLock();
@@ -279,15 +236,12 @@ public class MediaPlaybackService extends Service {
     private void handleTransportAction(String action) {
         switch (action) {
             case ACTION_PLAY:
-                resumeOnFocusGain = false;
                 currentIsPlaying = true;
-                requestAudioFocus();
                 acquireWakeLock();
                 updateSessionAndNotification();
                 dispatchJsAction("play", null);
                 break;
             case ACTION_PAUSE:
-                resumeOnFocusGain = false;
                 currentIsPlaying = false;
                 releaseWakeLock();
                 updateSessionAndNotification();
@@ -307,7 +261,6 @@ public class MediaPlaybackService extends Service {
                 dispatchJsAction("prev", null);
                 break;
             case ACTION_STOP:
-                resumeOnFocusGain = false;
                 currentIsPlaying = false;
                 dispatchJsAction("stop", null);
                 stopAndRemoveNotification();
@@ -567,46 +520,6 @@ public class MediaPlaybackService extends Service {
         });
     }
 
-    private void requestAudioFocus() {
-        if (audioManager == null || hasAudioFocus) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build();
-                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(attrs)
-                        .setOnAudioFocusChangeListener(focusListener, mainHandler)
-                        .build();
-                int res = audioManager.requestAudioFocus(audioFocusRequest);
-                hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-            } else {
-                int res = audioManager.requestAudioFocus(
-                        focusListener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN
-                );
-                hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "requestAudioFocus failed: " + e.getMessage());
-        }
-    }
-
-    private void abandonAudioFocus() {
-        if (audioManager == null) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            } else {
-                audioManager.abandonAudioFocus(focusListener);
-            }
-        } catch (Exception ignored) {
-        }
-        hasAudioFocus = false;
-    }
-
     private void acquireWakeLock() {
         try {
             if (wakeLock == null) {
@@ -636,7 +549,6 @@ public class MediaPlaybackService extends Service {
 
     private void stopAndRemoveNotification() {
         releaseWakeLock();
-        abandonAudioFocus();
         if (foregroundStarted) {
             try {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
@@ -680,7 +592,6 @@ public class MediaPlaybackService extends Service {
     public void onDestroy() {
         super.onDestroy();
         releaseWakeLock();
-        abandonAudioFocus();
         if (noisyReceiverRegistered) {
             try {
                 unregisterReceiver(noisyReceiver);

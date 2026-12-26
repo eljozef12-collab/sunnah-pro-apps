@@ -15,11 +15,11 @@ android {
         applicationId "com.yousef.sunnahpro"
         minSdk 24
         targetSdk 36
-        versionCode 9
-        versionName "2.4.0"
+        versionCode 10
+        versionName "2.4.1"
 
         // ًں“¦ ط¥طµط¯ط§ط± ط§ظ„ظˆظٹط¨ ط§ظ„ظ…ط¯ظ…ط¬ ظپظٹ ط§ظ„ظ€ APK (ط§ظ„ط£طµظ„ظٹط©)
-        buildConfigField "int", "BUNDLED_WEB_VERSION", "9"
+        buildConfigField "int", "BUNDLED_WEB_VERSION", "10"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
