@@ -102,6 +102,7 @@ jobs:
           cp -r web/dist/* apps/android/app/src/main/assets/
           sed -i 's/versionCode [0-9]\+/versionCode ${{ needs.prepare.outputs.build_number }}/' apps/android/app/build.gradle
           sed -i 's/versionName "[^"]*"/versionName "${{ needs.prepare.outputs.version }}"/' apps/android/app/build.gradle
+          sed -i 's/buildConfigField "int", "BUNDLED_WEB_VERSION", "[0-9]\+"/buildConfigField "int", "BUNDLED_WEB_VERSION", "${{ needs.prepare.outputs.build_number }}"/' apps/android/app/build.gradle
 
       - name: Decode release keystore (if configured)
         id: keystore

@@ -342,6 +342,7 @@ public class MainActivity extends AppCompatActivity {
 
     // متغيرات لتتبع تحميل الـ APK
     private long downloadId = -1;
+    private String pendingApkFileName = null;
     private BroadcastReceiver downloadReceiver;
 
     // دالة لحذف الملفات والمجلدات بشكل متكرر (عشان تنظيف التحديثات القديمة)
@@ -359,21 +360,35 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // دالة لفتح رابط تحميل الـ APK في المتصفح الخارجي (تم تطويرها لتحميل وتنصيب
-    // التطبيق من الداخل)
+    // دالة تحميل وتثبيت الـ APK (باسم ملف فريد في مجلد التطبيق الخاص لمنع تثبيت نسخة قديمة مكررة)
     public void openUpdateLink(String url) {
         try {
             Toast.makeText(this, "جاري تنزيل التحديث في الخلفية... ستظهر لك رسالة التثبيت عند الانتهاء.",
                     Toast.LENGTH_LONG).show();
 
-            // اسم الملف اللي هينزل
-            String fileName = "SunnahPro_Update.apk";
+            // تنظيف أي ملفات APK قديمة في مجلد التحميلات الخاص بالتطبيق
+            File appDownloadsDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (appDownloadsDir != null && appDownloadsDir.exists()) {
+                File[] oldFiles = appDownloadsDir.listFiles();
+                if (oldFiles != null) {
+                    for (File f : oldFiles) {
+                        if (f.isFile() && f.getName().endsWith(".apk")) {
+                            f.delete();
+                        }
+                    }
+                }
+            }
+
+            // اسم فريد لكل تحديث لمنع DownloadManager من إعادة تسمية الملف (-1) وتثبيت النسخة القديمة
+            String fileName = "SunnahPro_Update_" + System.currentTimeMillis() + ".apk";
+            pendingApkFileName = fileName;
 
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle("تحديث Sunnah Pro");
             request.setDescription("جاري تنزيل أحدث إصدار من التطبيق...");
+            request.setMimeType("application/vnd.android.package-archive");
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+            request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName);
 
             DownloadManager downloadManager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (downloadManager != null) {
@@ -385,8 +400,22 @@ public class MainActivity extends AppCompatActivity {
                         @Override
                         public void onReceive(Context context, Intent intent) {
                             long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-                            if (id == downloadId) {
-                                installApk(fileName);
+                            if (id == downloadId && pendingApkFileName != null) {
+                                DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
+                                if (dm != null) {
+                                    DownloadManager.Query q = new DownloadManager.Query().setFilterById(id);
+                                    try (android.database.Cursor c = dm.query(q)) {
+                                        if (c != null && c.moveToFirst()) {
+                                            int statusIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                                            if (statusIdx >= 0 && c.getInt(statusIdx) != DownloadManager.STATUS_SUCCESSFUL) {
+                                                Toast.makeText(context, "فشل تنزيل التحديث، يرجى المحاولة مرة أخرى.", Toast.LENGTH_LONG).show();
+                                                return;
+                                            }
+                                        }
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                                installApk(pendingApkFileName);
                             }
                         }
                     };
@@ -401,7 +430,6 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception e) {
             Toast.makeText(this, "فشل بدء التحميل الداخلي، جاري التحويل للمتصفح...", Toast.LENGTH_SHORT).show();
-            // كخطة بديلة لو فشل الداونلود لسبب ما، بفتحهوله في المتصفح زي الأول
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             startActivity(intent);
         }
@@ -410,8 +438,8 @@ public class MainActivity extends AppCompatActivity {
     // دالة لتشغيل ملف الـ APK وطلب تثبيته أوتوماتيكياً
     private void installApk(String fileName) {
         try {
-            File file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    fileName);
+            File appDownloadsDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            File file = new File(appDownloadsDir, fileName);
             if (!file.exists())
                 return;
 
@@ -420,7 +448,6 @@ public class MainActivity extends AppCompatActivity {
 
             Uri apkUri;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                // اسم الخزنة لازم يطابق الـ authorities في الـ Manifest
                 apkUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
             } else {
                 apkUri = Uri.fromFile(file);

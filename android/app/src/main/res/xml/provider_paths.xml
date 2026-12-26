@@ -2,6 +2,8 @@
 <paths>
     <!-- للسماح بفتح الـ APK اللي اتحمل في مجلد التحميلات -->
     <external-path name="external_files" path="."/>
+    <!-- للسماح بفتح الـ APK اللي اتحمل في مجلد التحميلات الخاص بالتطبيق -->
+    <external-files-path name="app_external_files" path="."/>
     <!-- لو هنحمله في الـ Cache -->
     <cache-path name="cache_files" path="."/>
     <external-cache-path name="external_cache_files" path="."/>
