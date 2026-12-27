@@ -165,8 +165,30 @@ jobs:
             const tok = await tokRes.json();
             if (!tok.access_token) throw new Error("Dropbox token error: " + JSON.stringify(tok));
 
+            const suffix = "-Android.apk";
+            let samePlat = [];
+            const listDirRes = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
+              method: "POST",
+              headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+              body: JSON.stringify({ path: "/SunnahPro-Releases" }),
+            });
+            if (listDirRes.ok) {
+              const dirJson = await listDirRes.json();
+              samePlat = (dirJson.entries || [])
+                .filter((e) => e[".tag"] === "file" && e.name.endsWith(suffix) && e.path_lower !== process.env.DROPBOX_DEST.toLowerCase())
+                .sort((a, b) => new Date(b.server_modified).getTime() - new Date(a.server_modified).getTime());
+              for (const old of samePlat.slice(1)) {
+                await fetch("https://api.dropboxapi.com/2/files/delete_v2", {
+                  method: "POST",
+                  headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+                  body: JSON.stringify({ path: old.path_lower }),
+                });
+                console.log("Pruned old Dropbox release:", old.name);
+              }
+            }
+
             const fileBuf = fs.readFileSync(process.env.FILE_PATH);
-            const upRes = await fetch("https://content.dropboxapi.com/2/files/upload", {
+            const doUpload = () => fetch("https://content.dropboxapi.com/2/files/upload", {
               method: "POST",
               headers: {
                 Authorization: "Bearer " + tok.access_token,
@@ -175,7 +197,18 @@ jobs:
               },
               body: fileBuf,
             });
-            const upJson = await upRes.json();
+            let upRes = await doUpload();
+            let upJson = await upRes.json();
+            if (!upRes.ok && JSON.stringify(upJson).includes("insufficient_space") && samePlat[0]) {
+              await fetch("https://api.dropboxapi.com/2/files/delete_v2", {
+                method: "POST",
+                headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+                body: JSON.stringify({ path: samePlat[0].path_lower }),
+              });
+              console.log("Pruned last backup release to free space:", samePlat[0].name);
+              upRes = await doUpload();
+              upJson = await upRes.json();
+            }
             if (!upRes.ok) throw new Error("Dropbox upload error: " + JSON.stringify(upJson));
 
             let url = "";
@@ -305,8 +338,30 @@ jobs:
             const tok = await tokRes.json();
             if (!tok.access_token) throw new Error("Dropbox token error: " + JSON.stringify(tok));
 
+            const suffix = "-Windows-Setup.exe";
+            let samePlat = [];
+            const listDirRes = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
+              method: "POST",
+              headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+              body: JSON.stringify({ path: "/SunnahPro-Releases" }),
+            });
+            if (listDirRes.ok) {
+              const dirJson = await listDirRes.json();
+              samePlat = (dirJson.entries || [])
+                .filter((e) => e[".tag"] === "file" && e.name.endsWith(suffix) && e.path_lower !== process.env.DROPBOX_DEST.toLowerCase())
+                .sort((a, b) => new Date(b.server_modified).getTime() - new Date(a.server_modified).getTime());
+              for (const old of samePlat.slice(1)) {
+                await fetch("https://api.dropboxapi.com/2/files/delete_v2", {
+                  method: "POST",
+                  headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+                  body: JSON.stringify({ path: old.path_lower }),
+                });
+                console.log("Pruned old Dropbox release:", old.name);
+              }
+            }
+
             const fileBuf = fs.readFileSync(process.env.FILE_PATH);
-            const upRes = await fetch("https://content.dropboxapi.com/2/files/upload", {
+            const doUpload = () => fetch("https://content.dropboxapi.com/2/files/upload", {
               method: "POST",
               headers: {
                 Authorization: "Bearer " + tok.access_token,
@@ -315,7 +370,18 @@ jobs:
               },
               body: fileBuf,
             });
-            const upJson = await upRes.json();
+            let upRes = await doUpload();
+            let upJson = await upRes.json();
+            if (!upRes.ok && JSON.stringify(upJson).includes("insufficient_space") && samePlat[0]) {
+              await fetch("https://api.dropboxapi.com/2/files/delete_v2", {
+                method: "POST",
+                headers: { Authorization: "Bearer " + tok.access_token, "Content-Type": "application/json" },
+                body: JSON.stringify({ path: samePlat[0].path_lower }),
+              });
+              console.log("Pruned last backup release to free space:", samePlat[0].name);
+              upRes = await doUpload();
+              upJson = await upRes.json();
+            }
             if (!upRes.ok) throw new Error("Dropbox upload error: " + JSON.stringify(upJson));
 
             let url = "";
