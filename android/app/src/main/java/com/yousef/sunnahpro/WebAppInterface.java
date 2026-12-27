@@ -276,6 +276,94 @@ public class WebAppInterface {
     }
 
     // ============================================================
+    // حفظ صورة مولّدة (مثل بطاقة التفسير) في معرض الصور / Pictures/SunnahPro
+    // ============================================================
+    @JavascriptInterface
+    public boolean saveImage(final String base64Data, final String fileName, final String mimeType) {
+        if (base64Data == null || base64Data.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            String cleanBase64 = base64Data;
+            int commaIdx = cleanBase64.indexOf(',');
+            if (cleanBase64.startsWith("data:") && commaIdx >= 0) {
+                cleanBase64 = cleanBase64.substring(commaIdx + 1);
+            }
+            final byte[] bytes = android.util.Base64.decode(cleanBase64, android.util.Base64.DEFAULT);
+            if (bytes == null || bytes.length == 0) {
+                return false;
+            }
+            final String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "image/jpeg";
+            String rawName = (fileName != null && !fileName.trim().isEmpty()) ? fileName.trim() : ("SunnahPro_" + System.currentTimeMillis() + ".jpg");
+            // Keep filename safe for filesystem & MediaStore
+            final String safeName = rawName.replaceAll("[\\\\/:*?\"<>|]", "_");
+
+            new Thread(() -> {
+                boolean saved = false;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        android.content.ContentValues values = new android.content.ContentValues();
+                        values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                        values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, safeMime);
+                        values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                                android.os.Environment.DIRECTORY_PICTURES + "/SunnahPro");
+                        values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 1);
+
+                        android.content.ContentResolver resolver = mContext.getContentResolver();
+                        android.net.Uri uri = resolver.insert(
+                                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                        if (uri != null) {
+                            try (java.io.OutputStream out = resolver.openOutputStream(uri)) {
+                                if (out != null) {
+                                    out.write(bytes);
+                                    out.flush();
+                                }
+                            }
+                            values.clear();
+                            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0);
+                            resolver.update(uri, values, null, null);
+                            saved = true;
+                        }
+                    } else {
+                        File picturesDir = new File(
+                                android.os.Environment.getExternalStoragePublicDirectory(
+                                        android.os.Environment.DIRECTORY_PICTURES),
+                                "SunnahPro");
+                        if (!picturesDir.exists()) {
+                            picturesDir.mkdirs();
+                        }
+                        File outFile = new File(picturesDir, safeName);
+                        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                            fos.write(bytes);
+                            fos.flush();
+                        }
+                        android.media.MediaScannerConnection.scanFile(
+                                mContext,
+                                new String[] { outFile.getAbsolutePath() },
+                                new String[] { safeMime },
+                                null);
+                        saved = true;
+                    }
+                } catch (Exception e) {
+                    Log.e("WebAppInterface", "saveImage failed: " + e.getMessage());
+                }
+
+                final boolean ok = saved;
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    android.widget.Toast.makeText(
+                            mContext,
+                            ok ? "تم حفظ البطاقة في معرض الصور ✅" : "تعذّر حفظ الصورة، يرجى المحاولة مرة أخرى",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                });
+            }).start();
+            return true;
+        } catch (Exception e) {
+            Log.e("WebAppInterface", "saveImage decode error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // ============================================================
     // 6. تحميل ملف واحد من الإنترنت وحفظه محلياً
     // ============================================================
     @JavascriptInterface
