@@ -40,10 +40,12 @@ import android.content.IntentFilter;
 import android.os.Environment;
 
 import com.google.android.gms.auth.api.identity.BeginSignInRequest;
+import com.google.android.gms.auth.api.identity.GetSignInIntentRequest;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.auth.api.identity.SignInClient;
 import com.google.android.gms.auth.api.identity.SignInCredential;
 import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.common.api.CommonStatusCodes;
 
 import java.io.File;
 import java.util.HashMap;
@@ -608,19 +610,47 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void notifyGoogleSignInError(String code) {
+        if (myWebView == null) return;
+        String safe = (code == null ? "UNKNOWN" : code).replace("\\", "\\\\").replace("'", "\\'");
+        runOnUiThread(() -> myWebView.evaluateJavascript(
+                "if(window.handleAndroidGoogleLoginError) window.handleAndroidGoogleLoginError('" + safe + "');",
+                null));
+    }
+
     public void startNativeGoogleSignIn() {
-        oneTapClient.beginSignIn(signInRequest)
-                .addOnSuccessListener(this, result -> {
+        // Explicit "Sign in with Google" button flow: never blocked by One Tap cooldown.
+        GetSignInIntentRequest intentRequest = GetSignInIntentRequest.builder()
+                .setServerClientId(WEB_CLIENT_ID)
+                .build();
+        oneTapClient.getSignInIntent(intentRequest)
+                .addOnSuccessListener(this, pendingIntent -> {
                     try {
                         startIntentSenderForResult(
-                                result.getPendingIntent().getIntentSender(), REQ_ONE_TAP,
+                                pendingIntent.getIntentSender(), REQ_ONE_TAP,
                                 null, 0, 0, 0);
                     } catch (IntentSender.SendIntentException e) {
-                        Log.e("GoogleSignIn", "Couldn't start One Tap UI: " + e.getLocalizedMessage());
+                        Log.e("GoogleSignIn", "Couldn't start Sign-In Intent UI: " + e.getLocalizedMessage());
+                        notifyGoogleSignInError("INTENT_ERROR");
                     }
                 })
-                .addOnFailureListener(this, e -> {
-                    Log.e("GoogleSignIn", "Failure: " + e.getLocalizedMessage());
+                .addOnFailureListener(this, err -> {
+                    Log.w("GoogleSignIn", "getSignInIntent failed, trying One Tap fallback: " + err.getLocalizedMessage());
+                    oneTapClient.beginSignIn(signInRequest)
+                            .addOnSuccessListener(this, result -> {
+                                try {
+                                    startIntentSenderForResult(
+                                            result.getPendingIntent().getIntentSender(), REQ_ONE_TAP,
+                                            null, 0, 0, 0);
+                                } catch (IntentSender.SendIntentException e) {
+                                    Log.e("GoogleSignIn", "Couldn't start One Tap UI: " + e.getLocalizedMessage());
+                                    notifyGoogleSignInError("INTENT_ERROR");
+                                }
+                            })
+                            .addOnFailureListener(this, e2 -> {
+                                Log.e("GoogleSignIn", "Both Sign-In flows failed: " + e2.getLocalizedMessage());
+                                notifyGoogleSignInError(e2.getLocalizedMessage() != null ? e2.getLocalizedMessage() : "PLAY_SERVICES_ERROR");
+                            });
                 });
     }
 
@@ -628,16 +658,27 @@ public class MainActivity extends AppCompatActivity {
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_ONE_TAP) {
+            if (data == null) {
+                notifyGoogleSignInError("CANCELED");
+                return;
+            }
             try {
                 SignInCredential credential = oneTapClient.getSignInCredentialFromIntent(data);
                 String idToken = credential.getGoogleIdToken();
-                if (idToken != null) {
+                if (idToken != null && !idToken.isEmpty()) {
                     myWebView.evaluateJavascript(
                             "if(window.handleAndroidGoogleLogin) window.handleAndroidGoogleLogin('" + idToken + "');",
                             null);
+                } else {
+                    notifyGoogleSignInError("NO_ID_TOKEN");
                 }
             } catch (ApiException e) {
-                Log.e("GoogleSignIn", "Error getting credential", e);
+                Log.e("GoogleSignIn", "Error getting credential: code=" + e.getStatusCode(), e);
+                if (e.getStatusCode() == CommonStatusCodes.CANCELED) {
+                    notifyGoogleSignInError("CANCELED");
+                } else {
+                    notifyGoogleSignInError("API_ERROR_" + e.getStatusCode());
+                }
             }
         }
     }
