@@ -63,6 +63,7 @@ jobs:
       download_url: ${{ steps.dropbox.outputs.download_url }}
       file_size_bytes: ${{ steps.meta.outputs.file_size_bytes }}
       sha256: ${{ steps.meta.outputs.sha256 }}
+      web_version_code: ${{ steps.webcode.outputs.web_version_code }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,7 +103,39 @@ jobs:
           cp -r web/dist/* apps/android/app/src/main/assets/
           sed -i 's/versionCode [0-9]\+/versionCode ${{ needs.prepare.outputs.build_number }}/' apps/android/app/build.gradle
           sed -i 's/versionName "[^"]*"/versionName "${{ needs.prepare.outputs.version }}"/' apps/android/app/build.gradle
-          sed -i 's/buildConfigField "int", "BUNDLED_WEB_VERSION", "[0-9]\+"/buildConfigField "int", "BUNDLED_WEB_VERSION", "${{ needs.prepare.outputs.build_number }}"/' apps/android/app/build.gradle
+          # BUNDLED_WEB_VERSION يتختم في خطوة Allocate web_version_code بالـ web_version_code (تسلسل OTA الموحد)
+
+      - name: Allocate web_version_code & stamp BUNDLED_WEB_VERSION
+        id: webcode
+        working-directory: web
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          WEB_CODE=$(node -e '
+          (async () => {
+            const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+            const headers = {
+              apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: "Bearer " + process.env.SUPABASE_SERVICE_ROLE_KEY,
+            };
+            const r = await fetch(`${base}/rest/v1/android_web_releases?select=web_version_code&order=web_version_code.desc&limit=1`, { headers });
+            if (!r.ok) throw new Error("android_web_releases not reachable — run supabase/001_android_web_releases.sql first: " + await r.text());
+            const rows = await r.json();
+            const next = (Array.isArray(rows) && rows[0] ? rows[0].web_version_code : 0) + 1;
+            console.log(next);
+          })();
+          ')
+          echo "web_version_code=${WEB_CODE}" >> "$GITHUB_OUTPUT"
+          sed -i 's/buildConfigField "int", "BUNDLED_WEB_VERSION", "[0-9]*"/buildConfigField "int", "BUNDLED_WEB_VERSION", "'"${WEB_CODE}"'"/' ../apps/android/app/build.gradle
+          WEB_VERSION_CODE=${WEB_CODE} node scripts/web-manifest.mjs dist "$RUNNER_TEMP/web-manifest.json"
+
+      - name: Upload web manifest artifact (OTA baseline)
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-manifest
+          path: ${{ runner.temp }}/web-manifest.json
+          retention-days: 7
 
       - name: Decode release keystore (if configured)
         id: keystore
@@ -477,5 +510,69 @@ jobs:
             });
             if (!upRes.ok) throw new Error("Upsert app_versions failed: " + await upRes.text());
             console.log("Registered releases:", await upRes.text());
+          })();
+          '
+
+      - name: Download web manifest artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-manifest
+          path: ${{ runner.temp }}/web-manifest
+
+      - name: Publish OTA baseline manifest & register bundled web release
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WEB_VERSION_CODE: ${{ needs.build-android.outputs.web_version_code }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          (async () => {
+            const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+            const headers = {
+              apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: "Bearer " + process.env.SUPABASE_SERVICE_ROLE_KEY,
+              "Content-Type": "application/json",
+            };
+
+            // 1) Ensure public bucket web-ota exists (idempotent — ignore "already exists")
+            const bucketRes = await fetch(`${base}/storage/v1/bucket`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ id: "web-ota", name: "web-ota", public: true }),
+            });
+            if (!bucketRes.ok) {
+              const t = await bucketRes.text();
+              if (!/already exists|duplicate/i.test(t)) throw new Error("Bucket create failed: " + t);
+            }
+
+            // 2) Upload manifest as the APK baseline (the ONLY baseline OTA diffs against)
+            const manifest = fs.readFileSync(process.env.RUNNER_TEMP + "/web-manifest/web-manifest.json");
+            const upRes = await fetch(`${base}/storage/v1/object/web-ota/manifest-apk-baseline.json`, {
+              method: "POST",
+              headers: { ...headers, "x-upsert": "true", "Content-Type": "application/octet-stream" },
+              body: manifest,
+            });
+            if (!upRes.ok) throw new Error("Baseline upload failed: " + await upRes.text());
+
+            // 3) Register the bundled web release (zip_url NULL = shipped inside APK)
+            const manifestUrl = `${base}/storage/v1/object/public/web-ota/manifest-apk-baseline.json`;
+            const row = {
+              web_version_code: Number(process.env.WEB_VERSION_CODE),
+              zip_url: null,
+              zip_sha256: null,
+              manifest_url: manifestUrl,
+              min_native_build: Number(process.env.BUILD_NUMBER),
+              release_notes: `bundled in APK v${process.env.VERSION}`,
+            };
+            const insRes = await fetch(`${base}/rest/v1/android_web_releases`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(row),
+            });
+            if (!insRes.ok) throw new Error("android_web_releases insert failed: " + await insRes.text());
+            console.log("OTA baseline published for web_version_code", row.web_version_code);
           })();
           '

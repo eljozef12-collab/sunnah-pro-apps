@@ -1,0 +1,208 @@
+name: Release Web OTA (Android silent update)
+
+# يبني حزمة react-web ويضغطها كـ delta ضد آخر APK baseline،
+# ويرفعها على Supabase Storage + يسجلها في android_web_releases.
+# التطبيق بينزلها بصمت في الـ slot الفاضي ويتفعل مع الـ cold start الجاي.
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_native_build:
+        description: 'أقل Android versionCode (build_number) يشغّل النسخة دي. فاضي = آخر APK build_number (الأأمن)'
+        required: false
+        default: ''
+      release_notes:
+        description: 'ملاحظات الإصدار (اختياري)'
+        required: false
+        default: ''
+
+jobs:
+  release-web-ota:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: eljozef12-collab/sunnah-pro-web
+          ref: main
+          token: ${{ secrets.WEB_REPO_TOKEN || github.token }}
+          path: web
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Resolve versions (web_version_code + app version + min_native_build)
+        id: meta
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          MIN_NATIVE_INPUT: ${{ github.event.inputs.min_native_build }}
+        run: |
+          node -e '
+          (async () => {
+            const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+            const headers = {
+              apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: "Bearer " + process.env.SUPABASE_SERVICE_ROLE_KEY,
+            };
+
+            // 1) next web_version_code = max + 1
+            const wr = await fetch(`${base}/rest/v1/android_web_releases?select=web_version_code&order=web_version_code.desc&limit=1`, { headers });
+            if (!wr.ok) throw new Error("android_web_releases unreachable — run supabase/001_android_web_releases.sql first: " + await wr.text());
+            const wrows = await wr.json();
+            const webCode = (Array.isArray(wrows) && wrows[0] ? wrows[0].web_version_code : 0) + 1;
+
+            // 2) latest android app version (versionName) + build_number for telemetry/fallback
+            const ar = await fetch(`${base}/rest/v1/app_versions?select=version,build_number&platform=eq.android&is_latest=eq.true&limit=1`, { headers });
+            const arows = ar.ok ? await ar.json() : [];
+            const appVersion = Array.isArray(arows) && arows[0] ? arows[0].version : "0.0.0";
+            const latestBuild = Array.isArray(arows) && arows[0] ? Number(arows[0].build_number) || 0 : 0;
+
+            // 3) min_native_build: input > fallback latest APK build (أأمن افتراضي)
+            const inputMin = parseInt(process.env.MIN_NATIVE_INPUT || "", 10);
+            const minNative = Number.isFinite(inputMin) && inputMin > 0 ? inputMin : latestBuild;
+
+            const out = `web_version_code=${webCode}\napp_version=${appVersion}\nmin_native_build=${minNative}\n`;
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, out);
+            console.log({ webCode, appVersion, latestBuild, minNative });
+          })();
+          '
+
+      - name: Build react-web (native target)
+        working-directory: web
+        env:
+          VITE_BUILD_TARGET: native
+          VITE_APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          VITE_DATA_BASE_URL: https://sunnah-pro-data.pages.dev
+          WEB_VERSION_CODE: ${{ steps.meta.outputs.web_version_code }}
+        run: |
+          npm ci
+          npm run build
+          node scripts/web-manifest.mjs dist manifest.json
+
+      - name: Download APK baseline manifest
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: |
+          # ?t= cache-buster — روابط Storage العامة بتتمر على CDN وكاشها ممكن يكون قديم
+          BASE="${SUPABASE_URL%/}/storage/v1/object/public/web-ota/manifest-apk-baseline.json?t=$(date +%s)"
+          code=$(curl -sS -o baseline.json -w '%{http_code}' "$BASE")
+          if [ "$code" != "200" ]; then
+            echo "No APK baseline found (HTTP $code) — لازم release-apps.yml يطلع APK واحد الأول"
+            exit 1
+          fi
+          mv baseline.json web/baseline.json
+
+      - name: Diff against APK baseline
+        id: diff
+        working-directory: web
+        run: |
+          node scripts/web-ota-diff.mjs dist baseline.json changed-files.txt
+          if [ -s changed-files.txt ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            echo "الملفات المتغيرة:"; cat changed-files.txt
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "لا توجد ملفات متغيرة عن آخر APK baseline — mفيش OTA يتبعت"
+          fi
+
+      - name: Create OTA zip (self-contained delta vs APK)
+        if: steps.diff.outputs.has_changes == 'true'
+        working-directory: web/dist
+        run: zip -q -@ ../ota-bundle.zip < ../changed-files.txt
+
+      - name: Compute zip SHA-256
+        if: steps.diff.outputs.has_changes == 'true'
+        id: zipmeta
+        working-directory: web
+        run: |
+          SHA=$(sha256sum ota-bundle.zip | awk '{print $1}')
+          SIZE=$(stat -c%s ota-bundle.zip)
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$SIZE" >> "$GITHUB_OUTPUT"
+          ls -lh ota-bundle.zip
+
+      - name: Ensure web-ota bucket & upload bundle + manifest
+        if: steps.diff.outputs.has_changes == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WEB_VERSION_CODE: ${{ steps.meta.outputs.web_version_code }}
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          (async () => {
+            const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+            const headers = {
+              apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: "Bearer " + process.env.SUPABASE_SERVICE_ROLE_KEY,
+              "Content-Type": "application/json",
+            };
+            const bucketRes = await fetch(`${base}/storage/v1/bucket`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ id: "web-ota", name: "web-ota", public: true }),
+            });
+            if (!bucketRes.ok) {
+              const t = await bucketRes.text();
+              if (!/already exists|duplicate/i.test(t)) throw new Error("Bucket create failed: " + t);
+            }
+
+            const code = process.env.WEB_VERSION_CODE;
+            const dir = `web-ota/android/v${code}`;
+            const zip = fs.readFileSync("web/ota-bundle.zip");
+            const manifest = fs.readFileSync("web/manifest.json");
+
+            for (const [name, body, type] of [
+              [`${dir}/bundle.zip`, zip, "application/zip"],
+              [`${dir}/manifest.json`, manifest, "application/json"],
+            ]) {
+              const up = await fetch(`${base}/storage/v1/object/${name}`, {
+                method: "POST",
+                headers: { ...headers, "x-upsert": "true", "Content-Type": type },
+                body,
+              });
+              if (!up.ok) throw new Error(`Upload ${name} failed: ` + await up.text());
+            }
+            console.log("Uploaded", dir);
+          })();
+          '
+
+      - name: Register android_web_releases row
+        if: steps.diff.outputs.has_changes == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          WEB_VERSION_CODE: ${{ steps.meta.outputs.web_version_code }}
+          MIN_NATIVE_BUILD: ${{ steps.meta.outputs.min_native_build }}
+          ZIP_SHA256: ${{ steps.zipmeta.outputs.sha256 }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          node -e '
+          (async () => {
+            const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+            const headers = {
+              apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: "Bearer " + process.env.SUPABASE_SERVICE_ROLE_KEY,
+              "Content-Type": "application/json",
+            };
+            const code = process.env.WEB_VERSION_CODE;
+            const row = {
+              web_version_code: Number(code),
+              zip_url: `${base}/storage/v1/object/public/web-ota/android/v${code}/bundle.zip`,
+              zip_sha256: process.env.ZIP_SHA256,
+              manifest_url: `${base}/storage/v1/object/public/web-ota/android/v${code}/manifest.json`,
+              min_native_build: Number(process.env.MIN_NATIVE_BUILD),
+              release_notes: process.env.RELEASE_NOTES || "",
+            };
+            const r = await fetch(`${base}/rest/v1/android_web_releases`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(row),
+            });
+            if (!r.ok) throw new Error("Insert failed: " + await r.text());
+            console.log("Registered OTA web_version_code", code, "min_native_build", row.min_native_build);
+          })();
+          '

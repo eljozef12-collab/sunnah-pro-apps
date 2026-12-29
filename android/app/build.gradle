@@ -64,13 +64,11 @@ dependencies {
     androidTestImplementation libs.ext.junit
     androidTestImplementation libs.espresso.core
     implementation 'androidx.webkit:webkit:1.9.0'
-    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     // ط§ظ„ظ…ظƒطھط¨ط© ط§ظ„ط®ط§طµط© ط¨ط´ط±ظٹط· طھط³ط¬ظٹظ„ ط§ظ„ط¯ط®ظˆظ„ ط§ظ„ظ…ط¯ظ…ط¬ ظ…ظ† ط¬ظˆط¬ظ„
     implementation 'com.google.android.gms:play-services-auth:21.0.0'
     
-    // ظ…ظƒطھط¨ط© ط§ظ„ظ…ظ‡ط§ظ… ط§ظ„ط®ظ„ظپظٹط© ظ…ظ† ط¬ظˆط¬ظ„
-    implementation "androidx.work:work-runtime:2.8.1"
+    // تم حذف work-runtime — UpdateWorker (الـ OTA القديم) اتشال لصالح محرك A/B slots
 
     // ظ…ظƒطھط¨ط© ط­ط³ط§ط¨ ظ…ظˆط§ظ‚ظٹطھ ط§ظ„طµظ„ط§ط© â€” Batoul Apps (ظ…ط³طھظ‚ط±ط© + ط£ظˆظپظ„ط§ظٹظ† + ط¨ط¯ظˆظ† dependencies)
     // ظ…ط³طھط®ط¯ظ…ط© ظپظٹ ط¢ظ„ط§ظپ ط§ظ„طھط·ط¨ظٹظ‚ط§طھ ط§ظ„ط¥ط³ظ„ط§ظ…ظٹط© â€” ط¯ظ‚ط© ط¹ط§ظ„ظٹط© ط¬ط¯ط§ظ‹

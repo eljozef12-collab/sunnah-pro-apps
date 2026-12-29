@@ -26,11 +26,13 @@ public class WebAppInterface {
     Context mContext;
     WebView mWebView;
     CompassHelper compassHelper;
+    private final OtaManager otaManager;
 
     WebAppInterface(Context c, WebView w) {
         mContext = c;
         mWebView = w;
         com.yousef.sunnahpro.media.MediaPlaybackService.setWebView(w);
+        otaManager = OtaManager.getInstance(c);
     }
 
     // ============================================================
@@ -110,18 +112,14 @@ public class WebAppInterface {
         }
     }
 
-    // 2. قراءة إصدار الويب السريع (الدرج الصغير) - بيجيبها من الذاكرة
+    // 2. قراءة إصدار الويب السريع — من محرك OTA (slot نشط أو المدمج)
     @JavascriptInterface
     public String getWebVersionName() {
-        SharedPreferences prefs = mContext.getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
-        String savedWebName = prefs.getString("web_version", "0.0.0");
-        String appName = getAppVersionName();
-        
-        // لو الـ APK أحدث، نرجع إصدار الـ APK
-        if (getAppVersionCode() > prefs.getInt("web_version_code", 0)) {
-            return appName;
+        int effective = otaManager.getEffectiveWebVersion();
+        if (effective > BuildConfig.BUNDLED_WEB_VERSION) {
+            return "OTA-" + effective;
         }
-        return savedWebName;
+        return getAppVersionName();
     }
 
     // 🌟 جديد: قراءة رقم الإصدار الحقيقي للـ APK كـ Integer
@@ -139,15 +137,41 @@ public class WebAppInterface {
         }
     }
 
-    // 🌟 قراءة رقم الإصدار الفعلي للويب (The Effective Web Version)
+    // 🌟 قراءة رقم الإصدار الفعلي للويب (slot نشط/تجريبي أو المدمج — أياً كان أحدث)
     @JavascriptInterface
     public int getWebVersionCode() {
-        SharedPreferences prefs = mContext.getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
-        int downloadedWebVersion = prefs.getInt("DOWNLOADED_WEB_VERSION", 0);
-        int bundledWebVersion = BuildConfig.BUNDLED_WEB_VERSION;
-        
-        // نرجع الرقم الأكبر (البقاء للأحدث)
-        return Math.max(downloadedWebVersion, bundledWebVersion);
+        return otaManager.getEffectiveWebVersion();
+    }
+
+    // ============================================================
+    // 2.5 محرك OTA — Stage / Confirm / Diagnostics
+    // ============================================================
+
+    /**
+     * تحميل حزمة OTA في الخلفية — صامت تماماً، التفعيل مع الـ cold start الجاي.
+     * versionCode = web_version_code، expectedSha256 = بصمة الـ zip.
+     */
+    @JavascriptInterface
+    public void stageWebOta(final String zipUrl, final String expectedSha256, final int versionCode) {
+        otaManager.stageWebOta(zipUrl, expectedSha256, versionCode);
+    }
+
+    /**
+     * React أكد إن الإقلاع على الـ slot الجديد نجح → ترقية pending لـ active.
+     * بيتنادى مرة واحدة بعد أول render ناجح — idempotent.
+     */
+    @JavascriptInterface
+    public void confirmWebBootOk() {
+        otaManager.confirmWebBootOk();
+    }
+
+    /**
+     * بلاغات فشل OTA المتراكمة — بيرجع JSON array مرة واحدة ويمسحها.
+     * الويب بيحولها لـ app_errors عن طريق telemetry pipeline.
+     */
+    @JavascriptInterface
+    public String consumeOtaDiagnostics() {
+        return otaManager.consumeOtaDiagnostics();
     }
 
     // 3. تحميل الـ Zip الصغير وفكه (واستبدال الملفات القديمة فوراً)

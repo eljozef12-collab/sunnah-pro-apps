@@ -23,6 +23,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -56,6 +58,9 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView myWebView;
     private WebAppInterface webAppInterface;
+    private OtaManager otaManager;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable otaWatchdog;
     private static final String WEB_CLIENT_ID = "535050339950-077ioqlsnt5cdahg3p8iidh6skrgmhdd.apps.googleusercontent.com";
     private SignInClient oneTapClient;
     private BeginSignInRequest signInRequest;
@@ -65,7 +70,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_LOCATION = 3001;
     private static final int REQ_NOTIFICATION = 3002;
 
-    // Track one-shot recovery from corrupted/stale hot-update files
+    // Track one-shot recovery from corrupted/stale web files (OTA slot → legacy www_updates → bundled)
     private boolean recoveredFromHotUpdate = false;
     private static final String START_URL = "https://appassets.androidplatform.net/assets/index.html";
 
@@ -109,37 +114,45 @@ public class MainActivity extends AppCompatActivity {
         return res;
     }
 
-    // 🚀 كلاس عسكري المرور الذكي (Smart Path Handler)
+    // 🚀 كلاس عسكري المرور الذكي (Smart Path Handler) — يقرأ من الـ OTA slot النشط ديناميكياً
     private static class SmartPathHandler implements WebViewAssetLoader.PathHandler {
-        private final WebViewAssetLoader.PathHandler hotUpdateHandler;
-        private final WebViewAssetLoader.PathHandler originalHandler;
-        private final File updateDir;
+        private final WebViewAssetLoader.PathHandler assetsHandler;
+        private final WebViewAssetLoader.PathHandler slotAHandler;
+        private final WebViewAssetLoader.PathHandler slotBHandler;
+        private final OtaManager ota;
+        private final File slotADir;
+        private final File slotBDir;
 
-        public SmartPathHandler(Context context, File updateDir) {
-            this.updateDir = updateDir;
-            // الدرج الصغير (الملفات اللي تم تحديثها)
-            this.hotUpdateHandler = new WebViewAssetLoader.InternalStoragePathHandler(context, updateDir);
-            // الخزنة الكبيرة (الملفات الأصلية المقفولة جوه الـ APK)
-            this.originalHandler = new WebViewAssetLoader.AssetsPathHandler(context);
+        public SmartPathHandler(Context context, OtaManager ota) {
+            this.ota = ota;
+            this.assetsHandler = new WebViewAssetLoader.AssetsPathHandler(context);
+            this.slotADir = new File(context.getFilesDir(), "ota/slot_a");
+            this.slotBDir = new File(context.getFilesDir(), "ota/slot_b");
+            this.slotAHandler = new WebViewAssetLoader.InternalStoragePathHandler(context, slotADir);
+            this.slotBHandler = new WebViewAssetLoader.InternalStoragePathHandler(context, slotBDir);
         }
 
         @Override
         @Nullable
         public WebResourceResponse handle(@NonNull String path) {
             String normalized = path.startsWith("/") ? path.substring(1) : path;
-            // 1. عسكري المرور بيبحث في الدرج الصغير الأول
-            File file = new File(updateDir, normalized);
-            if (file.exists() && file.isFile()) {
-                WebResourceResponse hot = withSafeMime(hotUpdateHandler.handle(normalized), normalized);
-                if (hot != null) {
-                    Log.d("SmartHandler", "Serving from Hot Update: " + normalized);
-                    return hot;
+            // 1. عسكري المرور بيقرأ الـ slot اللي OtaManager بيحدده دلوقتي (pending أثناء الـ trial)
+            File servingDir = ota.getServingDir();
+            if (servingDir != null) {
+                File file = new File(servingDir, normalized);
+                if (file.exists() && file.isFile()) {
+                    WebViewAssetLoader.PathHandler slotHandler =
+                            servingDir.equals(slotADir) ? slotAHandler : slotBHandler;
+                    WebResourceResponse res = slotHandler.handle(normalized);
+                    if (res != null) {
+                        Log.d("SmartHandler", "Serving from OTA slot: " + normalized);
+                        return withSafeMime(res, normalized);
+                    }
                 }
             }
 
-            // 2. لو ملقاش الملف، بيروح يجيبه من الخزنة الكبيرة فوراً
-            Log.d("SmartHandler", "Serving from Original Assets: " + normalized);
-            return withSafeMime(originalHandler.handle(normalized), normalized);
+            // 2. fallback لأصول الـ APK (الملفات ثابتة أو محذوفة)
+            return withSafeMime(assetsHandler.handle(normalized), normalized);
         }
     }
 
@@ -169,6 +182,9 @@ public class MainActivity extends AppCompatActivity {
                 .setAutoSelectEnabled(false)
                 .build();
 
+        // محرك OTA — Singleton بيتشارك مع WebAppInterface
+        otaManager = OtaManager.getInstance(this);
+
         // 🚀 فحص ما إذا كان التطبيق تم تحديثه بالكامل (APK Update)
         SharedPreferences prefs = getSharedPreferences("SunnahPrefs", Context.MODE_PRIVATE);
         int savedApkCode = prefs.getInt("last_apk_version_code", 0);
@@ -185,11 +201,12 @@ public class MainActivity extends AppCompatActivity {
 
         // إذا كان الإصدار الحالي للـ APK أحدث من المحفوظ، إذن هذا تحديث متجر!
         if (currentApkCode > savedApkCode) {
-            // 1. مسح أي ملفات ويب قديمة من التحديثات الساخنة
+            // 1. مسح أي ملفات ويب قديمة (hot update قديم + OTA slots)
             File oldUpdatesDir = new File(getFilesDir(), "www_updates");
             if (oldUpdatesDir.exists()) {
                 deleteRecursive(oldUpdatesDir);
             }
+            otaManager.onApkUpdated(); // يمسح filesDir/ota + يصفّر مفاتيح OTA
             
             // 2. تحديث الأرقام في الذاكرة
             String appVersionName = "1.0.0";
@@ -222,6 +239,9 @@ public class MainActivity extends AppCompatActivity {
             Log.d("SunnahPro", "🧹 تم تنظيف التحديثات الساخنة القديمة. نستخدم الآن الويب المدمج رقم: " + bundledWebVersion);
         }
 
+        // 🚀 محرك OTA: ترحيل www_updates القديمة + تنظيف الـ slots + عدّاد الـ trial — لازم قبل بناء الـ WebView
+        otaManager.onColdStart();
+
         setupAndLoadWebView();
 
         // التعامل مع زر الرجوع — يفوّض إلى Unified LIFO backStack في الويب أولاً
@@ -245,6 +265,18 @@ public class MainActivity extends AppCompatActivity {
 
     private void tryRecoverFromHotUpdate(String reason) {
         if (recoveredFromHotUpdate) return;
+
+        // 1) OTA: لو فيه pending slot في الـ trial → rollback فوري للـ active/أصول APK
+        if (otaManager != null && otaManager.performRollback("load_error: " + reason)) {
+            recoveredFromHotUpdate = true;
+            Log.w("MainActivity", "OTA slot rolled back due to load error. Reason: " + reason);
+            if (myWebView != null) {
+                runOnUiThread(() -> myWebView.loadUrl(START_URL));
+            }
+            return;
+        }
+
+        // 2) Legacy: www_updates القديمة (edge cases قبل الـ migration)
         File updateDir = new File(getFilesDir(), "www_updates");
         File[] files = updateDir.listFiles();
         if (files == null || files.length == 0) return;
@@ -284,18 +316,13 @@ public class MainActivity extends AppCompatActivity {
             webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
 
-        File updateDir = new File(getFilesDir(), "www_updates");
-        if (!updateDir.exists()) {
-            updateDir.mkdirs();
-        }
-
         File localFilesDir = new File(getFilesDir(), "local_files");
         if (!localFilesDir.exists()) {
             localFilesDir.mkdirs();
         }
 
         final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", new SmartPathHandler(this, updateDir))
+                .addPathHandler("/assets/", new SmartPathHandler(this, otaManager))
                 .addPathHandler("/local/", new WebViewAssetLoader.InternalStoragePathHandler(this, localFilesDir))
                 .build();
 
@@ -304,6 +331,10 @@ public class MainActivity extends AppCompatActivity {
             public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
                 if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     Log.e("WebViewJS", consoleMessage.message() + " (" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber() + ")");
+                    if (otaManager != null) {
+                        otaManager.recordJsError("console:" + consoleMessage.message()
+                                + " @" + consoleMessage.sourceId() + ":" + consoleMessage.lineNumber());
+                    }
                 }
                 return super.onConsoleMessage(consoleMessage);
             }
@@ -316,12 +347,21 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                startOtaWatchdogIfTrialing();
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
                 if (request == null || request.getUrl() == null) return;
                 String url = request.getUrl().toString();
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     Log.e("WebViewErr", "Error " + error.getErrorCode() + " " + error.getDescription() + " on " + url);
+                }
+                if (otaManager != null && error != null) {
+                    otaManager.recordJsError("net:" + error.getErrorCode() + " " + error.getDescription());
                 }
                 if (request.isForMainFrame() || url.startsWith("https://appassets.androidplatform.net/assets/")) {
                     if (url.endsWith(".js") || url.endsWith(".mjs") || url.endsWith(".css") || request.isForMainFrame()) {
@@ -349,6 +389,9 @@ public class MainActivity extends AppCompatActivity {
                     Log.e("WebViewCrash", "Render process gone (didCrash=" + detail.didCrash() + "), recreating WebView");
                 } else {
                     Log.e("WebViewCrash", "Render process gone, recreating WebView");
+                }
+                if (otaManager != null) {
+                    otaManager.recordJsError("render_process_gone");
                 }
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
@@ -590,9 +633,36 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * Watchdog الـ OTA: لو إحنا في trial boot والـ React ما أكدش خلال 10 ثواني
+     * → rollback فوري + reload على الـ slot السليم.
+     */
+    private void startOtaWatchdogIfTrialing() {
+        if (otaWatchdog != null) {
+            mainHandler.removeCallbacks(otaWatchdog);
+            otaWatchdog = null;
+        }
+        if (otaManager == null || !otaManager.isTrialBoot()) return;
+
+        otaWatchdog = () -> {
+            if (otaManager.isTrialConfirmed()) return;
+            if (otaManager.performRollback("watchdog_timeout")) {
+                Log.w("MainActivity", "OTA watchdog fired — rolled back, reloading");
+                if (myWebView != null) {
+                    myWebView.reload();
+                }
+            }
+        };
+        mainHandler.postDelayed(otaWatchdog, 10_000);
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (otaWatchdog != null) {
+            mainHandler.removeCallbacks(otaWatchdog);
+            otaWatchdog = null;
+        }
         if (downloadReceiver != null) {
             try {
                 unregisterReceiver(downloadReceiver);
