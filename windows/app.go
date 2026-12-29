@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/go-toast/toast" // 👈 مكتبة الإشعارات
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -265,8 +266,9 @@ func (a *App) DownloadAndInstallUpdate(url string) error {
 	fmt.Printf("🔥 جاري تحميل تحديث البرنامج من: %s\n", url)
 
 	// بنحفظ ملف التثبيت في مجلد الـ Temp عشان مياخدش مساحة على الفاضي
+	// اسم فريد بالوقت — لو تحديث قديم لسه شغال مقفولش الملف الجديد
 	tempDir := os.TempDir()
-	exePath := filepath.Join(tempDir, "SunnahPro_Update.exe")
+	exePath := filepath.Join(tempDir, fmt.Sprintf("SunnahPro_Update_%d.exe", time.Now().UnixNano()))
 
 	resp, err := http.Get(url)
 	if err != nil {
@@ -274,6 +276,11 @@ func (a *App) DownloadAndInstallUpdate(url string) error {
 		return err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("❌ فشل تحميل التحديث: HTTP %d\n", resp.StatusCode)
+		return fmt.Errorf("update download failed: HTTP %d", resp.StatusCode)
+	}
 
 	out, err := os.Create(exePath)
 	if err != nil {
