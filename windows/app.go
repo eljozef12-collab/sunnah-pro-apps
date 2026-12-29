@@ -393,7 +393,7 @@ func (a *App) ShowNativeNotification(title string, message string) {
 	}
 
 	notification := toast.Notification{
-		AppID:   "Sunnah Pro - الموسوعة الحديثية",
+		AppID:   "Sunnah Pro",
 		Title:   title,
 		Message: message,
 		Icon:    iconPath,
